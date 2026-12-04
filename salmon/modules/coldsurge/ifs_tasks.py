@@ -20,6 +20,12 @@ from bokeh.models import (
 from bokeh.palettes import GnBu9, RdPu9, TolRainbow12
 from salmon.core.task import Task
 from salmon.utils.config import load_global_config
+from salmon.utils.precipitation import (
+    UTC_HOURS, daily_precipitation, daily_wind, forecast_day_ends, product_period,
+    validate_daily_products, json_grid,
+    grib_precipitation_tolerance,
+    remove_obsolete_daily_plots,
+)
 from salmon.utils.bokeh_utils import Vector
 import warnings
 
@@ -265,6 +271,8 @@ class ComputeIFSColdSurgeIndices(Task):
     def _ensure_realization_coord(self, cube, member_num):
         """Attach/replace scalar realization coord on a cube."""
         if cube.coords("realization"):
+            if cube.coord_dims("realization"):
+                return cube
             try:
                 cube.remove_coord("realization")
             except Exception:
@@ -295,9 +303,6 @@ class ComputeIFSColdSurgeIndices(Task):
                 prepared.append(self._ensure_realization_coord(cube, member))
 
             iris.util.equalise_attributes(prepared)
-            for cube in prepared:
-                cube.cell_methods = ()
-
             try:
                 return prepared.merge_cube()
             except Exception as exc:
@@ -311,12 +316,12 @@ class ComputeIFSColdSurgeIndices(Task):
                     return prepared.concatenate_cube()
                 except Exception as exc2:
                     logger.warning(
-                        "Could not concatenate CubeList for %s from %s (%s). Using first cube.",
+                        "Could not concatenate CubeList for %s from %s (%s).",
                         varname,
                         source_file,
                         exc2,
                     )
-                    return prepared[0]
+                    raise ValueError(f"Cannot preserve all {varname} members from {source_file}") from exc2
 
         logger.warning(
             "Unexpected object type for %s from %s: %s",
@@ -336,7 +341,20 @@ class ComputeIFSColdSurgeIndices(Task):
                 loaded = iris.load(src, spec["iris_var"])
             except Exception:
                 loaded = iris.load(src, "precipitation_amount")
-            return self._as_cube(loaded, varname, src)
+            if not loaded:
+                loaded = iris.load(src, iris.Constraint(cube_func=lambda cube: cube.name() in (
+                    "precipitation_amount", "lwe_thickness_of_precipitation_amount", "total_precipitation",
+                )))
+            cube = self._as_cube(loaded, varname, src)
+            if cube is not None and cube.units.is_unknown():
+                parameter = str(cube.attributes.get("GRIB_PARAM", ""))
+                if parameter != "GRIB1:t128c098n228":
+                    raise ValueError(f"Cannot determine precipitation units for {parameter}")
+                cube.units = "m"
+                cube.attributes["native_units_source"] = "ECMWF GRIB1 table 128 centre 98 parameter 228: metres"
+            if cube is not None and src.endswith((".grib", ".grb2")):
+                cube.attributes["precipitation_roundoff_tolerance_mm"] = grib_precipitation_tolerance(src, cube.units)
+            return cube
 
         if varname == "u850":
             src = stream_files.get("u")
@@ -356,24 +374,23 @@ class ComputeIFSColdSurgeIndices(Task):
             return None
 
     def _aggregate_to_daily(self, cube, varname):
-
-        """Collapse 6-hourly time steps into one value per calendar day.
-
-        Groups steps by ``floor(forecast_period_hours / 24)``.
-        For precipitation, compute 24 h totals and scale partial days using
-        available 6-hourly coverage.
-        """
-        # add days as auxiliary coordinate
-        iris.coord_categorisation.add_day_of_month(cube, 'time', name='day')
-        iris.coord_categorisation.add_month(cube, 'time', name='month')
-        iris.coord_categorisation.add_year(cube, 'time', name='year')
-
-        daily = cube.aggregated_by('day', iris.analysis.MEAN)
-
+        """Produce complete UTC days; staged IFS tp is cumulative in metres."""
+        if not cube.coords("forecast_reference_time"):
+            time = cube.coord("time")
+            period = cube.coord("forecast_period")
+            references = time.units.convert(time.points, UTC_HOURS) - period.units.convert(period.points, "hours")
+            if not np.allclose(references, references[0], rtol=0, atol=1e-6):
+                raise ValueError("IFS stream contains inconsistent forecast reference times")
+            cube.add_aux_coord(iris.coords.AuxCoord(
+                float(references[0]), standard_name="forecast_reference_time", units=UTC_HOURS,
+            ))
+        ends = forecast_day_ends(self.context.date)
         if varname == "precip":
-            daily.data = daily.data * 1000.0  # convert to daily total precipitation (mm/day)
-        
-        return daily
+            return daily_precipitation(
+                cube, self.config.get("precipitation_input_kind", "cumulative"), ends,
+                roundoff_tolerance_mm=cube.attributes.get("precipitation_roundoff_tolerance_mm", 1e-4),
+            )
+        return daily_wind(cube, ends)
 
     def load_base_cube(self):   
         """Load observational target grid used for optional regridding."""
@@ -429,7 +446,7 @@ class ComputeIFSColdSurgeIndices(Task):
                 out_dir,
                 f"{varname}_ColdSurge_24h_allMember_{date_str}.nc",
             )
-            if os.path.exists(out_file):
+            if os.path.exists(out_file) and not self.config.get("rebuild", self.context.get_config("rebuild", False)):
                 logger.info("%s already exists. Skipping.", out_file)
                 continue
 
@@ -454,6 +471,8 @@ class ComputeIFSColdSurgeIndices(Task):
                 continue
 
             # Aggregate 6-hourly steps to daily values
+
+            cube = cube.intersection(latitude=(-10, 25), longitude=(85, 145))
             cube = self._aggregate_to_daily(cube, varname)
             logger.info("Aggregated %s to %d daily steps for %s", varname, cube.shape[cube.coord_dims(cube.coord("forecast_period"))[0]], date_str)
 
@@ -535,6 +554,7 @@ class DisplayIFSColdSurgeMaps(Task):
         precip_cube = iris.load_cube(self.get_file_name(date, "precip"))
         u850_cube = iris.load_cube(self.get_file_name(date, "u850"))
         v850_cube = iris.load_cube(self.get_file_name(date, "v850"))
+        validate_daily_products(precip_cube, u850_cube, v850_cube)
         precip_cube = precip_cube.intersection(
             latitude=DISPLAY_LAT_BOUNDS, longitude=DISPLAY_LON_BOUNDS
         )
@@ -729,11 +749,10 @@ class DisplayIFSColdSurgeMaps(Task):
         os.makedirs(html_dir, exist_ok=True)
 
         for t in np.arange(ntimes):
-            valid_date = date + datetime.timedelta(days=int(t))
+            period = product_period(precip_cube, t, date)
             title = f"Ensemble mean P, UV850 [CS:{cs_prob[t]}%, CES:{ces_prob[t]}%]"
             subtitle = (
-                f"Forecast start: {date_label}, Lead: T+{t}d "
-                f"Valid for 24H up to {valid_date:%Y%m%d}"
+                f"UTC: {period['valid_from_utc']} to {period['valid_to_utc']}"
             )
 
             plot = figure(height=height, width=plot_width, title=None, tools="pan,reset,save,box_zoom,wheel_zoom")
@@ -760,11 +779,13 @@ class DisplayIFSColdSurgeMaps(Task):
             plot.add_layout(Title(text=subtitle, text_font_style="italic"), "above")
             plot.add_layout(Title(text=title, text_font_size="12pt"), "above")
 
-            out_html = os.path.join(html_dir, f"Cold_surge_EnsMean_{date_label}_T{t * 24}h.html")
+            out_html = os.path.join(html_dir, f"Cold_surge_EnsMean_{date_label}_T{period['lead_hours']}h.html")
             output_file(out_html)
             save(plot)
             logger.info("Plotted %s", out_html)
 
+        if self.config.get("rebuild", self.context.get_config("rebuild", False)):
+            remove_obsolete_daily_plots(html_dir, date, precip_cube, "Cold_surge_EnsMean")
         self.write_dates_json(
             date,
             os.path.join(html_root, "ifs_ensmean_plot_dates.json"),
@@ -795,17 +816,16 @@ class DisplayIFSColdSurgeMaps(Task):
             precip_prob = precip_cube.collapsed(
                 "realization",
                 iris.analysis.PROPORTION,
-                function=lambda values, thr=threshold: values > thr,
+                function=lambda values, thr=threshold: values >= thr,
             )
             for t in np.arange(ntimes):
-                valid_date = date + datetime.timedelta(days=int(t))
+                period = product_period(precip_cube, t, date)
                 title = (
                     f"IFS Ensemble probability of Precipitation "
                     f"[CS:{cs_prob[t]}%, CES:{ces_prob[t]}%]"
                 )
                 subtitle = (
-                    f"Forecast start: {date_label}, Lead: T+{t}d "
-                    f"Valid for 24H up to {valid_date:%Y%m%d}"
+                    f"UTC: {period['valid_from_utc']} to {period['valid_to_utc']}"
                 )
                 plot = figure(
                     height=height, width=plot_width,
@@ -824,12 +844,14 @@ class DisplayIFSColdSurgeMaps(Task):
 
                 out_html = os.path.join(
                     html_dir,
-                    f"Cold_surge_IFS_ProbMaps_{date_label}_T{t * 24}h_Pr{threshold}.html",
+                    f"Cold_surge_IFS_ProbMaps_{date_label}_T{period['lead_hours']}h_Pr{threshold}.html",
                 )
                 output_file(out_html)
                 save(plot)
                 logger.info("Plotted %s", out_html)
 
+        if self.config.get("rebuild", self.context.get_config("rebuild", False)):
+            remove_obsolete_daily_plots(html_dir, date, precip_cube, "Cold_surge_IFS_ProbMaps")
         self.write_dates_json(
             date,
             os.path.join(
@@ -880,6 +902,8 @@ class DisplayIFSColdSurgeMaps(Task):
         payload = {
             "model": "ifs",
             "forecast_start": date.strftime("%Y%m%d"),
+            "precipitation_units": "mm/day",
+            "daily_window": "00-00 UTC",
             "longitude": [float(x) for x in lons],
             "latitude": [float(y) for y in lats],
             "products": [],
@@ -889,21 +913,18 @@ class DisplayIFSColdSurgeMaps(Task):
             precip_prob = precip_cube.collapsed(
                 "realization",
                 iris.analysis.PROPORTION,
-                function=lambda values, thr=threshold: values > thr,
+                function=lambda values, thr=threshold: values >= thr,
             )
             for t in range(ntimes):
-                grid = np.asarray(precip_prob[t].data, dtype=float)
+                grid = np.ma.asarray(precip_prob[t].data, dtype=float)
                 payload["products"].append(
                     {
                         "threshold_mm_day": float(threshold),
-                        "lead_hours": int(t * 24),
-                        "valid_to": (
-                            date + datetime.timedelta(days=int(t))
-                        ).strftime("%Y%m%d"),
+                        **product_period(precip_cube, t, date),
                         "cs_prob_percent": float(cs_prob[t]),
                         "ces_prob_percent": float(ces_prob[t]),
                         "grid_shape": [int(grid.shape[0]), int(grid.shape[1])],
-                        "probability_flat": [float(v) for v in grid.ravel(order="C")],
+                        "probability_flat": json_grid(grid),
                     }
                 )
 
@@ -961,36 +982,29 @@ class DisplayIFSColdSurgeMaps(Task):
             "model": "ifs",
             "forecast_start": date.strftime("%Y%m%d"),
             "variable": "precipitation_amount",
+            "precipitation_units": "mm/day",
+            "daily_window": "00-00 UTC",
             "longitude": [float(x) for x in lons],
             "latitude": [float(y) for y in lats],
             "products": [],
         }
 
         for t in range(ntimes):
-            precip_grid = np.asarray(precip_mean[t].data, dtype=float)
-            u850_grid = np.asarray(u850_mean[t].data, dtype=float)
-            v850_grid = np.asarray(v850_mean[t].data, dtype=float)
+            precip_grid = np.ma.asarray(precip_mean[t].data, dtype=float)
+            u850_grid = np.ma.asarray(u850_mean[t].data, dtype=float)
+            v850_grid = np.ma.asarray(v850_mean[t].data, dtype=float)
             payload["products"].append(
                 {
-                    "lead_hours": int(t * 24),
-                    "valid_to": (
-                        date + datetime.timedelta(days=int(t))
-                    ).strftime("%Y%m%d"),
+                    **product_period(precip_cube, t, date),
                     "cs_prob_percent": float(cs_prob[t]),
                     "ces_prob_percent": float(ces_prob[t]),
                     "grid_shape": [
                         int(precip_grid.shape[0]),
                         int(precip_grid.shape[1]),
                     ],
-                    "precip_mean_flat": [
-                        round(float(v), 3) for v in precip_grid.ravel(order="C")
-                    ],
-                    "u850_mean_flat": [
-                        round(float(v), 3) for v in u850_grid.ravel(order="C")
-                    ],
-                    "v850_mean_flat": [
-                        round(float(v), 3) for v in v850_grid.ravel(order="C")
-                    ],
+                    "precip_mean_flat": json_grid(precip_grid, 3),
+                    "u850_mean_flat": json_grid(u850_grid, 3),
+                    "v850_mean_flat": json_grid(v850_grid, 3),
                 }
             )
 

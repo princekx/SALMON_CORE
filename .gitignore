@@ -37,3 +37,4 @@ htmlcov/
 
 # Notebooks
 notebooks/
+logs/

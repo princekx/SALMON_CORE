@@ -14,7 +14,11 @@ from bokeh.palettes import GnBu9, RdPu9, TolRainbow12
 from salmon.core.task import Task
 from salmon.utils.moose import MooseClient
 from salmon.utils.config import load_global_config
-from salmon.utils.cube import read_winds_correctly
+from salmon.utils.precipitation import (
+    UTC_HOURS, daily_precipitation, daily_wind, forecast_day_ends, product_period,
+    validate_daily_products, json_grid,
+    remove_obsolete_daily_plots,
+)
 from salmon.utils.bokeh_utils import Vector
 import sys
 import warnings
@@ -34,6 +38,18 @@ _DEFAULT_QUERY_DIR = os.path.normpath(
 )
 HR_LIST = (12, 18)
 FC_TIMES = tuple(np.arange(0, 174, 24))
+
+
+def utc_forecast_steps(cycle_hour):
+    """Six-hourly files spanning the common UTC-day rainfall and wind windows."""
+    return tuple(range(24 - cycle_hour, 169 - cycle_hour, 6))
+
+
+def previous_cycle_steps(cycle_hour):
+    """Previous-day cycle files covering the UTC day ending 24 h after the recipe date."""
+    return tuple(range(24 - cycle_hour, 49 - cycle_hour, 6))
+
+
 DISPLAY_LAT_BOUNDS = (-10, 25)
 DISPLAY_LON_BOUNDS = (90, 135)
 
@@ -52,7 +68,7 @@ class RetrieveMogrepsColdSurgeData(Task):
     - Members are split by cycle:
       * 12Z -> 00..17
       * 18Z -> 18..34 plus '00' (mapped to directory member 035)
-    - Forecast steps are 24-hourly from 0 to 168 hours.
+    - Six-hourly files cover six complete, common 00-00 UTC days.
     """
 
     def run(self):
@@ -96,9 +112,15 @@ class RetrieveMogrepsColdSurgeData(Task):
     def _iter_tasks(self, date):
         """Yield (date, hr, fc, member) combinations to retrieve."""
         for hr in HR_LIST:
-            for fc in FC_TIMES:
+            for fc in utc_forecast_steps(hr):
                 for mem in self._get_all_members(hr):
                     yield (date, hr, fc, mem)
+        if self.config.get("previous_cycle_day", False):
+            previous = date - datetime.timedelta(days=1)
+            for hr in HR_LIST:
+                for fc in previous_cycle_steps(hr):
+                    for mem in self._get_all_members(hr):
+                        yield (previous, hr, fc, mem)
 
     def _resolve_moose_dir(self, date):
         """
@@ -146,7 +168,7 @@ class RetrieveMogrepsColdSurgeData(Task):
             self.create_query_file(local_query_file, filemoose, fct)
 
             command = [
-                "/opt/moose-client-wrapper/bin/moo",
+                "/usr/bin/moo",
                 "select",
                 "--fill-gaps",
                 local_query_file,
@@ -237,7 +259,7 @@ class ComputeMogrepsColdSurgeIndices(Task):
     Notes
     -----
     - Expects input files in: <raw_dir>/<YYYYMMDD>/<member3>/englaa_pd<fc>.pp
-    - Forecast steps are 24-hourly from 0 to 168 hours.
+    - Six-hourly files cover common, complete UTC-day windows.
     - Member directories are expected as 000..035.
     """
 
@@ -277,13 +299,14 @@ class ComputeMogrepsColdSurgeIndices(Task):
         else:
             return [f"{m:03d}" for m in range(36)]
 
-    def _forecast_steps(self):
+    def _forecast_steps(self, member="000"):
         """Return forecast-step strings based on model."""
         model = self.config_values["model"]
         if model == "gpm":
             return ["000"]
         else:
-            return [f"{fct:03d}" for fct in FC_TIMES]
+            cycle_hour = 12 if int(member) < 18 else 18
+            return [f"{fct:03d}" for fct in utc_forecast_steps(cycle_hour)]
 
     def load_base_cube(self):
         """
@@ -310,11 +333,23 @@ class ComputeMogrepsColdSurgeIndices(Task):
 
         return cube.regrid(base_cube, iris.analysis.Linear())
 
-    def _normalise_for_merge(self, cube):
-        """Remove known problematic scalar coords before merging."""
-        for coord in ("forecast_reference_time", "realization", "time"):
+    def _normalise_for_merge(self, cube, date):
+        """Preserve UTC validity and record each member's original cycle."""
+        if cube.coords("forecast_reference_time"):
+            cube.coord("forecast_reference_time").rename("source_forecast_reference_time")
+        for coord in ("forecast_period", "realization"):
             if cube.coords(coord):
                 cube.remove_coord(coord)
+        midnight = datetime.datetime(date.year, date.month, date.day)
+        reference = float(UTC_HOURS.date2num(midnight))
+        cube.add_aux_coord(iris.coords.AuxCoord(
+            reference, standard_name="forecast_reference_time", units=UTC_HOURS,
+        ))
+        time = cube.coord("time")
+        bounds = time.units.convert(time.bounds, UTC_HOURS) - reference
+        cube.add_aux_coord(iris.coords.AuxCoord(
+            bounds[:, 1], standard_name="forecast_period", units="hours", bounds=bounds,
+        ), cube.coord_dims("time"))
         return cube
 
     def _ensure_bounds(self, cube):
@@ -327,47 +362,111 @@ class ComputeMogrepsColdSurgeIndices(Task):
                     coord.bounds = [[p - 1.0, p + 1.0]]
         return cube
 
-    def read_mogreps_precip_correctly(self, files: List[str], var_name: str = 'precipitation_amount') -> iris.cube.Cube:
-        """Load and de-accumulate precipitation to 24-hourly interval totals.
-
-        Loads all forecast files as a single cube, selects timesteps whose
-        forecast_period upper bounds fall on daily lead-time boundaries, and
-        de-accumulates consecutive accumulations to give the 24-hour total for
-        each interval.
-        """
+    def _read_mogreps_precip_correctly(self, files: List[str], var_name: str = 'precipitation_amount', end_hours=None) -> iris.cube.Cube:
+        """Load cumulative PP amounts and difference common UTC midnights."""
         files = sorted(files)
         cube = iris.load_cube(files, var_name)
+        cube = cube.intersection(latitude=(-10, 25), longitude=(85, 145))
+        if end_hours is None:
+            end_hours = forecast_day_ends(self.context.date)
+        return daily_precipitation(cube, "cumulative", end_hours)
 
-        lead_times = list(FC_TIMES)  # [0, 24, 48, ..., 168]
-        upper_bounds = [float(b2) for b1, b2 in cube.coord('forecast_period').bounds]
-        daily_indices = [i for i, b in enumerate(upper_bounds) if b in lead_times]
+    def _member_daily_cube(self, varname, spec, source_date, mem, steps, end_hours, date):
+        """Build one member's UTC-day cube from one forecast date; None if no files."""
+        raw_root = self.config_values["raw_dir"]
+        files = [
+            os.path.join(raw_root, source_date.strftime("%Y%m%d"), mem, f"englaa_pd{fct}.pp")
+            for fct in steps
+        ]
+        # For .nc files (GPM), also check for NetCDF format
+        if not any(os.path.exists(f) for f in files):
+            files = [f.replace('.pp', '.nc') for f in files]
 
-        # De-accumulate: for each daily boundary, subtract the previous day's
-        # accumulated total so we get the precipitation for that 24-hour window.
-        daily_slices = []
-        for i, idx in enumerate(daily_indices):
-            slc = cube[idx].copy()
-            if i > 0:
-                slc.data = cube[idx].data - cube[daily_indices[i - 1]].data
-            daily_slices.append(slc)
+        existing_files = [f for f in files if os.path.exists(f)]
+        if not existing_files:
+            return None
+        if len(existing_files) != len(files):
+            raise ValueError(
+                f"Incomplete UTC-day input files for member {mem} ({source_date:%Y%m%d}); run retrieval first"
+            )
+        if varname == "precip":
+            cube = self._read_mogreps_precip_correctly(existing_files, spec["iris_var"], end_hours)
+        else:
+            cube = iris.load_cube(existing_files, spec["iris_var"])
+            cube = cube.extract(iris.Constraint(pressure=spec["pressure_level"]))
+            cube = cube.intersection(latitude=(-10, 25), longitude=(85, 145))
+            cube = daily_wind(cube, end_hours)
 
-        # Remove coords that vary per-member or cause merge conflicts
-        for slc in daily_slices:
-            for coord in ('forecast_reference_time', 'realization', 'time'):
-                if slc.coords(coord):
-                    slc.remove_coord(coord)
+        self._normalise_for_merge(cube, date)
+        cube.add_aux_coord(
+            iris.coords.DimCoord([int(mem)], standard_name="realization", var_name="realization")
+        )
+        return cube
 
-        return iris.cube.CubeList(daily_slices).merge_cube()
+    def _merge_members(self, varname, spec, source_date, members, steps_for, end_hours, date):
+        """Merge all available members for one forecast date."""
+        cubes = []
+        for mem in members:
+            try:
+                cube = self._member_daily_cube(varname, spec, source_date, mem, steps_for(mem), end_hours, date)
+            except Exception as e:
+                logger.error("Error processing member %s (%s): %s", mem, source_date.strftime("%Y%m%d"), e)
+                raise
+            if cube is None:
+                logger.warning("No files found for member %s (%s)", mem, source_date.strftime("%Y%m%d"))
+                continue
+            cubes.append(cube)
+        return iris.cube.CubeList(cubes).merge_cube() if cubes else None
+
+    def _previous_cycle_day(self, varname, spec, date, members, main):
+        """Day ending 24 h after the recipe date from the previous day's 12Z/18Z cycles."""
+        previous = date - datetime.timedelta(days=1)
+        midnight = datetime.datetime(date.year, date.month, date.day)
+        end_hours = [float(UTC_HOURS.date2num(midnight)) + 24]
+        steps_for = lambda mem: [
+            f"{fct:03d}" for fct in previous_cycle_steps(12 if int(mem) < 18 else 18)
+        ]
+        try:
+            lagged = self._merge_members(varname, spec, previous, members, steps_for, end_hours, date)
+        except Exception as e:
+            logger.warning("Previous-cycle day unavailable for %s: %s", varname, e)
+            return None
+        if lagged is None:
+            logger.warning("Previous-cycle day unavailable for %s: no %s input", varname, previous.strftime("%Y%m%d"))
+            return None
+        if not np.array_equal(lagged.coord("realization").points, main.coord("realization").points):
+            logger.warning("Previous-cycle day skipped for %s: ensemble members differ", varname)
+            return None
+        return lagged
+
+    @staticmethod
+    def _prepend_day(lagged, main):
+        """Concatenate along time, keeping each member/day's source cycle time."""
+        name = "source_forecast_reference_time"
+        cubes = iris.cube.CubeList()
+        for cube in (lagged, main):
+            cube = cube.copy()
+            source = cube.coord(name)
+            rdims, tdims = cube.coord_dims("realization"), cube.coord_dims("time")
+            shape = tuple(cube.shape[d] for d in rdims + tdims)
+            points = source.points.reshape(-1, 1) if cube.coord_dims(name) == rdims and rdims else source.points
+            cube.remove_coord(name)
+            cube.add_aux_coord(
+                iris.coords.AuxCoord(np.broadcast_to(points, shape).astype("float64"), long_name=name,
+                                     var_name=name, units=source.units),
+                rdims + tdims,
+            )
+            cubes.append(cube)
+        result = cubes.concatenate_cube()
+        result.attributes["previous_cycle_day"] = (
+            "First UTC day uses the previous day's 12Z/18Z MOGREPS cycles"
+        )
+        return result
 
     def process_forecast_data(self, date, members):
         """
-        Build and save all-member Cold Surge files for precip, u850, and v850.
-        
-        For models like GPM that may not have wind data, synthetic zero-valued
-        wind fields are created for compatibility with visualization pipelines.
+        Build complete UTC-day Cold Surge files for precip, u850, and v850.
         """
-        fc_times = self._forecast_steps()
-        raw_root = self.config_values["raw_dir"]
         out_root = self.config_values["cs_processed_dir"]
         regrid_to_obs = bool(self.config.get("regrid_to_obs", False))
         model = self.config_values["model"]
@@ -381,68 +480,22 @@ class ComputeMogrepsColdSurgeIndices(Task):
             out_file = os.path.join(
                 out_dir, f"{varname}_ColdSurge_24h_allMember_{date.strftime('%Y%m%d')}.nc"
             )
-            if os.path.exists(out_file):
+            if os.path.exists(out_file) and not self.config.get("rebuild", self.context.get_config("rebuild", False)):
                 logger.info("%s already exists. Skipping.", out_file)
                 continue
 
-            cubes = []
-            for mem in members:
-                files = [
-                    os.path.join(raw_root, date.strftime("%Y%m%d"), mem, f"englaa_pd{fct}.pp")
-                    for fct in fc_times
-                ]
-                # For .nc files (GPM), also check for NetCDF format
-                if not any(os.path.exists(f) for f in files):
-                    nc_files = [f.replace('.pp', '.nc') for f in files]
-                    files = nc_files
-
-                existing_files = [f for f in files if os.path.exists(f)]
-                if not existing_files:
-                    logger.warning("No files found for member %s", mem)
-                    continue
-
-                try:
-                    if varname == "precip":
-                        cube = self.read_mogreps_precip_correctly(existing_files, spec["iris_var"])
-                        print(f"Read precipitation cube for member {mem}: shape {cube.shape}, coords {[c.name() for c in cube.coords()]}")
-                    else:
-                        # Try to read wind data; if unavailable, create synthetic zeros
-                        try:
-                            cube = read_winds_correctly(
-                                existing_files,
-                                spec["iris_var"],
-                                pressure_level=spec.get("pressure_level"),
-                            )
-                        except Exception as e:
-                            logger.warning("Wind data not found for member %s (%s). Creating synthetic zeros.", mem, e)
-                            # Load a reference cube (precipitation) to get grid structure
-                            precip_files = [f for f in existing_files]
-                            try:
-                                ref_cube = self.read_mogreps_precip_correctly(precip_files, "precipitation_amount")
-                                # Create a zero-valued copy with the wind variable name
-                                cube = ref_cube.copy()
-                                cube.data = np.zeros_like(cube.data)
-                                cube.rename(spec["iris_var"])
-                            except:
-                                logger.error("Could not create synthetic wind data for member %s", mem)
-                                continue
-
-                    self._normalise_for_merge(cube)
-                    cube.add_aux_coord(
-                        iris.coords.DimCoord(
-                            [int(mem)], standard_name="realization", var_name="realization"
-                        )
-                    )
-                    cubes.append(cube)
-                except Exception as e:
-                    logger.error("Error processing member %s: %s", mem, e)
-                    continue
-
-            if not cubes:
+            merged = self._merge_members(
+                varname, spec, date, members, self._forecast_steps, forecast_day_ends(date), date,
+            )
+            if merged is None:
                 logger.error("No cubes found to merge for %s on %s", varname, date.strftime("%Y%m%d"))
                 continue
 
-            merged = iris.cube.CubeList(cubes).merge_cube()
+            if self.config.get("previous_cycle_day", False):
+                lagged = self._previous_cycle_day(varname, spec, date, members, merged)
+                if lagged is not None:
+                    merged = self._prepend_day(lagged, merged)
+
             if regrid_to_obs:
                 merged = self.regrid2obs(merged)
 
@@ -662,6 +715,7 @@ class DisplayMogrepsColdSurgeMaps(Task):
         precip_cube = iris.load_cube(self.get_file_name(date, "precip"))
         u850_cube = iris.load_cube(self.get_file_name(date, "u850"))
         v850_cube = iris.load_cube(self.get_file_name(date, "v850"))
+        validate_daily_products(precip_cube, u850_cube, v850_cube)
         # Restrict all displayed/exported fields to requested Cold Surge map domain.
         precip_cube = precip_cube.intersection(latitude=DISPLAY_LAT_BOUNDS, longitude=DISPLAY_LON_BOUNDS)
         u850_cube = u850_cube.intersection(latitude=DISPLAY_LAT_BOUNDS, longitude=DISPLAY_LON_BOUNDS)
@@ -703,11 +757,10 @@ class DisplayMogrepsColdSurgeMaps(Task):
         os.makedirs(html_dir, exist_ok=True)
 
         for t in np.arange(ntimes):
-            valid_date = date + datetime.timedelta(days=int(t))
+            period = product_period(precip_cube, t, date)
             title = f"Ensemble mean P, UV850 [CS:{cs_prob[t]}%, CES:{ces_prob[t]}%]"
             subtitle = (
-                f"Forecast start: {date_label}, Lead: T+{t}d "
-                f"Valid for 24H up to {valid_date:%Y%m%d}"
+                f"UTC: {period['valid_from_utc']} to {period['valid_to_utc']}"
             )
 
             plot = figure(height=height, width=plot_width, title=None, tools="pan,reset,save,box_zoom,wheel_zoom")
@@ -734,11 +787,13 @@ class DisplayMogrepsColdSurgeMaps(Task):
             plot.add_layout(Title(text=subtitle, text_font_style="italic"), "above")
             plot.add_layout(Title(text=title, text_font_size="12pt"), "above")
 
-            out_html = os.path.join(html_dir, f"Cold_surge_EnsMean_{date_label}_T{t * 24}h.html")
+            out_html = os.path.join(html_dir, f"Cold_surge_EnsMean_{date_label}_T{period['lead_hours']}h.html")
             output_file(out_html)
             save(plot)
             logger.info("Plotted %s", out_html)
 
+        if self.config.get("rebuild", self.context.get_config("rebuild", False)):
+            remove_obsolete_daily_plots(html_dir, date, precip_cube, "Cold_surge_EnsMean")
         self.write_dates_json(
             date,
             os.path.join(self.config_values[f"{model}_cs_plot_ens"], f"{model}_ensmean_plot_dates.json"),
@@ -766,15 +821,14 @@ class DisplayMogrepsColdSurgeMaps(Task):
             precip_prob = precip_cube.collapsed(
                 "realization",
                 iris.analysis.PROPORTION,
-                function=lambda values, thr=threshold: values > thr,
+                function=lambda values, thr=threshold: values >= thr,
             )
 
             for t in np.arange(ntimes):
-                valid_date = date + datetime.timedelta(days=int(t))
+                period = product_period(precip_cube, t, date)
                 title = f"Ensemble probability of Precipitation [CS:{cs_prob[t]}%, CES:{ces_prob[t]}%]"
                 subtitle = (
-                    f"Forecast start: {date_label}, Lead: T+{t}d "
-                    f"Valid for 24H up to {valid_date:%Y%m%d}"
+                    f"UTC: {period['valid_from_utc']} to {period['valid_to_utc']}"
                 )
 
                 plot = figure(height=height, width=plot_width, title=None, tools="pan,reset,save,box_zoom,wheel_zoom")
@@ -792,12 +846,14 @@ class DisplayMogrepsColdSurgeMaps(Task):
                 plot.add_layout(Title(text=title, text_font_size="12pt"), "above")
 
                 out_html = os.path.join(
-                    html_dir, f"Cold_surge_ProbMaps_{date_label}_T{t * 24}h_Pr{threshold}.html"
+                    html_dir, f"Cold_surge_ProbMaps_{date_label}_T{period['lead_hours']}h_Pr{threshold}.html"
                 )
                 output_file(out_html)
                 save(plot)
                 logger.info("Plotted %s", out_html)
 
+        if self.config.get("rebuild", self.context.get_config("rebuild", False)):
+            remove_obsolete_daily_plots(html_dir, date, precip_cube, "Cold_surge_ProbMaps")
         self.write_dates_json(
             date,
             os.path.join(self.config_values[f"{model}_cs_plot_ens"], f"{model}_ProbMaps_plot_dates.json"),
@@ -844,6 +900,8 @@ class DisplayMogrepsColdSurgeMaps(Task):
         payload = {
             "model": model,
             "forecast_start": date.strftime("%Y%m%d"),
+            "precipitation_units": "mm/day",
+            "daily_window": "00-00 UTC",
             "longitude": [float(x) for x in lons],
             "latitude": [float(y) for y in lats],
             "products": [],
@@ -853,21 +911,20 @@ class DisplayMogrepsColdSurgeMaps(Task):
             precip_prob = precip_cube.collapsed(
                 "realization",
                 iris.analysis.PROPORTION,
-                function=lambda values, thr=threshold: values > thr,
+                function=lambda values, thr=threshold: values >= thr,
             )
 
             for t in range(ntimes):
-                grid = np.asarray(precip_prob[t].data, dtype=float)  # [lat, lon]
+                grid = np.ma.asarray(precip_prob[t].data, dtype=float)
 
                 payload["products"].append(
                     {
                         "threshold_mm_day": float(threshold),
-                        "lead_hours": int(t * 24),
-                        "valid_to": (date + datetime.timedelta(days=int(t))).strftime("%Y%m%d"),
+                        **product_period(precip_cube, t, date),
                         "cs_prob_percent": float(cs_prob[t]),
                         "ces_prob_percent": float(ces_prob[t]),
                         "grid_shape": [int(grid.shape[0]), int(grid.shape[1])],
-                        "probability_flat": [float(v) for v in grid.ravel(order="C")],
+                        "probability_flat": json_grid(grid),
                     }
                 )
 
@@ -927,25 +984,26 @@ class DisplayMogrepsColdSurgeMaps(Task):
             "model": model,
             "forecast_start": date.strftime("%Y%m%d"),
             "variable": "precipitation_amount",
+            "precipitation_units": "mm/day",
+            "daily_window": "00-00 UTC",
             "longitude": [float(x) for x in lons],
             "latitude": [float(y) for y in lats],
             "products": [],
         }
 
         for t in range(ntimes):
-            precip_grid = np.asarray(precip_mean[t].data, dtype=float)
-            u850_grid = np.asarray(u850_mean[t].data, dtype=float)
-            v850_grid = np.asarray(v850_mean[t].data, dtype=float)
+            precip_grid = np.ma.asarray(precip_mean[t].data, dtype=float)
+            u850_grid = np.ma.asarray(u850_mean[t].data, dtype=float)
+            v850_grid = np.ma.asarray(v850_mean[t].data, dtype=float)
 
             payload["products"].append({
-                "lead_hours": int(t * 24),
-                "valid_to": (date + datetime.timedelta(days=int(t))).strftime("%Y%m%d"),
+                **product_period(precip_cube, t, date),
                 "cs_prob_percent": float(cs_prob[t]),
                 "ces_prob_percent": float(ces_prob[t]),
                 "grid_shape": [int(precip_grid.shape[0]), int(precip_grid.shape[1])],
-                "precip_mean_flat": [round(float(v), 3) for v in precip_grid.ravel(order="C")],
-                "u850_mean_flat": [round(float(v), 3) for v in u850_grid.ravel(order="C")],
-                "v850_mean_flat": [round(float(v), 3) for v in v850_grid.ravel(order="C")],
+                "precip_mean_flat": json_grid(precip_grid, 3),
+                "u850_mean_flat": json_grid(u850_grid, 3),
+                "v850_mean_flat": json_grid(v850_grid, 3),
             })
 
         out_json = os.path.join(out_dir, f"Cold_surge_EnsMean_{date.strftime('%Y%m%d')}.json")

@@ -30,3 +30,7 @@ tasks:
     class: ComputeMJOIndices
     config:
       parallel: True
+
+  - name: "Generate MJO Plot"
+    module: salmon.modules.mjo.tasks
+    class: DisplayMJOIndices

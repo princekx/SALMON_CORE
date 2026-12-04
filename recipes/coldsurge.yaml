@@ -15,10 +15,13 @@ tasks:
     config:
       members: 36
       query: "mogreps_combined.query"
+      previous_cycle_day: true
 
   - name: "Compute MOGREPS Cold Surge Indices"
     module: salmon.modules.coldsurge.mogreps_tasks
     class: ComputeMogrepsColdSurgeIndices
+    config:
+      previous_cycle_day: true
 
   - name: "Generate MOGREPS Cold Surge Plots"
     module: salmon.modules.coldsurge.mogreps_tasks
@@ -41,6 +44,8 @@ tasks:
   - name: "Compute IFS Cold Surge Indices"
     module: salmon.modules.coldsurge.ifs_tasks
     class: ComputeIFSColdSurgeIndices
+    config:
+      precipitation_input_kind: cumulative
 
   - name: "Generate IFS Cold Surge Plots"
     module: salmon.modules.coldsurge.ifs_tasks

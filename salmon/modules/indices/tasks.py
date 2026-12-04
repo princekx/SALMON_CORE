@@ -305,7 +305,7 @@ class DisplayMonsoonIndices(Task):
         _ = plot_width
         model = self.config_values['model']
         date_label = date.strftime("%Y%m%d")
-        members = [str('%03d' % mem) for mem in range(36)]
+        members = [f'{mem:03d}' for mem in range(int(self.config.get('members', 36)))]
         fc_times = [str('%03d' % fct) for fct in np.arange(0, 174, 24)]
 
         ugrd850_cubes, ugrd925_cubes, vgrd925_cubes = [], [], []

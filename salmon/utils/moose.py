@@ -36,9 +36,9 @@ class MooseClient:
             logger.info(f"MOCK: Successfully retrieved data to {outfile}")
             return True
         else:
-            command = f'/opt/moose-client-wrapper/bin/moo select --fill-gaps {query_file} {moosedir} {outfile}'
+            command = f'/usr/bin/moo select --fill-gaps {query_file} {moosedir} {outfile}'
             logger.info(f"Executing MOOSE command: {command}")
-        
+
             try:
                 result = subprocess.run(command, shell=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 logger.info(f"MOOSE retrieval successful: {result.stdout.decode('utf-8')}")

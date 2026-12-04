@@ -5,6 +5,7 @@ import sys
 import uuid
 import subprocess
 import concurrent.futures
+import json
 from typing import Dict, Any, List
 import iris
 import iris.cube
@@ -128,10 +129,11 @@ class CombineAnalysisData(Task):
         print(f"Observation grid loaded with shape: {obs_grid.shape}")
         
         if parallel:
-            with concurrent.futures.ProcessPoolExecutor() as executor:
+            with concurrent.futures.ProcessPoolExecutor(max_workers=3) as executor:
                 futures = [executor.submit(self._process_variable, var, info, past_dates, raw_dir, processed_base, obs_grid) 
                            for var, info in vars_to_process.items()]
-                concurrent.futures.wait(futures)
+                for future in futures:
+                    future.result()
         else:
             for var, info in vars_to_process.items():
                 self._process_variable(var, info, past_dates, raw_dir, processed_base, obs_grid)
@@ -276,7 +278,7 @@ class RetrieveMogrepsData(Task):
             self.create_query_file(local_query_file, filemoose, fct)
 
             command = [
-                "/opt/moose-client-wrapper/bin/moo",
+                "/usr/bin/moo",
                 "select",
                 "--fill-gaps",
                 local_query_file,
@@ -392,11 +394,13 @@ class ComputeMJOIndices(Task):
         print(f"Loaded analysis cubes for variables: {list(analysis_cubes.keys())}")
 
         if parallel:
-            with concurrent.futures.ProcessPoolExecutor() as executor:
+            max_workers = int(self.config.get('max_workers', os.environ.get('SLURM_CPUS_PER_TASK', 8)))
+            with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
                 futures = [executor.submit(self._process_member, mem, date, model, model_config, 
                                            analysis_cubes, recipe_processed_dir, archive_dir) 
                            for mem in members]
-                concurrent.futures.wait(futures)
+                for future in futures:
+                    future.result()
         else:
             for mem in members:
                 self._process_member(mem, date, model, model_config, analysis_cubes, recipe_processed_dir, archive_dir)
@@ -586,11 +590,109 @@ class ComputeMJOIndices(Task):
             phases.append(pa)
             amps.append(np.sqrt(pc[0]**2 + pc[1]**2))
 
-        # Save to CSV using pandas
+        # Save to CSV using pandas (same columns as the production RMM files)
+        time = sample_cube.coord('time')
+        dates = time.units.num2date(time.points)
         df = pd.DataFrame({
-            'year': sample_cube.coord('year').points if 'year' in [c.name() for c in sample_cube.coords()] else 0,
+            'year': [d.year for d in dates],
+            'month': [d.month for d in dates],
+            'day': [d.day for d in dates],
             'rmm1': rmm1s, 'rmm2': rmm2s, 'phase': phases, 'amp': amps
         })
         df['label'] = ['analysis'] * (ntime - self.nforecasts) + ['forecast'] * self.nforecasts
         df.to_csv(rmm_file_name, index=False)
         logger.info(f"Saved RMMs to {rmm_file_name}")
+
+
+class DisplayMJOIndices(Task):
+    """Plot archived RMM members and ensemble mean using the dashboard layout."""
+
+    def run(self):
+        from bokeh.models import HoverTool
+        from bokeh.plotting import figure, save
+
+        date = self.context.date
+        model = self.context.get_config('model', 'mogreps')
+        model_config = load_global_config()[model]
+        archive_dir = os.path.join(
+            model_config['archive'], 'mjo', 'rmms', date.strftime('%Y%m%d')
+        )
+        plot_dir = os.path.join(model_config['plots'], 'mjo', 'plot_ens')
+        frames = []
+        for member in range(18):
+            filename = os.path.join(
+                archive_dir, f'createdPCs.15sn.{date:%Y%m%d}.fcast.{member:03d}.txt'
+            )
+            frame = pd.read_csv(filename)
+            frame['date'] = pd.to_datetime(frame[['year', 'month', 'day']]).dt.strftime('%Y-%m-%d')
+            if not np.isfinite(frame[['rmm1', 'rmm2', 'amp']].to_numpy()).all():
+                raise ValueError(f'Non-finite RMM indices in {filename}')
+            if not {'analysis', 'forecast'}.issubset(set(frame['label'])):
+                raise ValueError(f'Missing analysis or forecast RMM rows in {filename}')
+            if frames and not frame[['date', 'label']].equals(frames[0][['date', 'label']]):
+                raise ValueError(f'RMM member dates or labels disagree in {filename}')
+            frame['member'] = f'{member:03d}'
+            frames.append(frame)
+
+        title = f'{model.upper()} MJO Forecasts {date:%Y-%m-%d}'
+        plot = figure(
+            title=title, height=600, width=600, x_range=(-4, 4), y_range=(-4, 4),
+            x_axis_label='RMM1', y_axis_label='RMM2',
+            tools=['pan', 'reset', 'save', 'wheel_zoom', 'box_zoom',
+                   HoverTool(tooltips=[('Date', '@date'), ('RMM1', '@rmm1'),
+                                       ('RMM2', '@rmm2'), ('Member', '@member')])],
+        )
+        for x, y in [([-4, 4], [-4, 4]), ([-4, 4], [4, -4]),
+                     ([-4, 4], [0, 0]), ([0, 0], [-4, 4])]:
+            plot.line(x, y, line_color='grey', line_alpha=0.4)
+        plot.circle(x=[0], y=[0], radius=1, fill_color='white', line_color='grey')
+        plot.text(
+            x=[-3, -1.5, 1.5, 3, 3, 1.5, -1.5, -3],
+            y=[-1.5, -3, -3, -1.5, 1.5, 3, 3, 1.5],
+            text=[str(i) for i in range(1, 9)], text_color='grey', text_alpha=0.4,
+        )
+        plot.text(
+            x=[0, 0, -3, 3], y=[-3.75, 3.5, 0, 0],
+            text=['Indian Ocean', 'Western Pacific', 'West. Hem / Africa', 'Maritime Continent'],
+            text_align='center', text_color='grey', text_font_size='9pt',
+        )
+        analysis = frames[0].loc[frames[0]['label'] == 'analysis']
+        plot.line('rmm1', 'rmm2', source=analysis, line_color='grey', line_width=4)
+        plot.scatter('rmm1', 'rmm2', source=analysis, color='grey', size=5)
+
+        start = frames[0].index[frames[0]['label'] == 'forecast'][0]
+        if start == 0:
+            raise ValueError('MJO forecasts must follow analysis rows')
+        for frame in frames:
+            forecast = frame.iloc[start - 1:]
+            plot.line('rmm1', 'rmm2', source=forecast, line_color='blue', line_alpha=0.15)
+        mean = frames[0].copy()
+        mean[['rmm1', 'rmm2', 'amp']] = np.mean(
+            [frame[['rmm1', 'rmm2', 'amp']].to_numpy() for frame in frames], axis=0
+        )
+        mean['member'] = 'ens_mean'
+        mean = mean.iloc[start - 1:]
+        plot.line('rmm1', 'rmm2', source=mean, line_color='blue', line_width=4)
+        plot.scatter('rmm1', 'rmm2', source=mean, color='blue', size=6)
+
+        os.makedirs(plot_dir, exist_ok=True)
+        html_file = os.path.join(plot_dir, f'{model.upper()}_{date:%Y%m%d}.html')
+        temporary_html = f'{html_file}.tmp'
+        try:
+            save(plot, filename=temporary_html, title=title)
+            os.replace(temporary_html, html_file)
+        finally:
+            if os.path.exists(temporary_html):
+                os.unlink(temporary_html)
+        json_file = os.path.join(plot_dir, f'{model}_dates.json')
+        dates = []
+        if os.path.exists(json_file):
+            with open(json_file, encoding='utf-8') as stream:
+                dates = json.load(stream)
+        new_date = date.strftime('%Y%m%d')
+        if new_date not in dates:
+            dates.append(new_date)
+        with open(f'{json_file}.tmp', 'w', encoding='utf-8') as stream:
+            json.dump(sorted(dates), stream, indent=2)
+        os.replace(f'{json_file}.tmp', json_file)
+        logger.info('Plotted %s and updated %s', html_file, json_file)

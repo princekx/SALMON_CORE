@@ -110,8 +110,10 @@ class RetrieveEqWavesData(Task):
                 yield (date, member, mem_labels[i], int(fc))
 
     def _resolve_forecast_moose_dir(self, date):
-        os47_date = datetime.datetime(2026, 1, 21)
-        if date > os47_date:
+        # OS47 changeover forecasts (2026-01-21 to 2026-02-17) are archived in 2026.pp.
+        os47_start = datetime.datetime(2026, 1, 21)
+        os47_end = datetime.datetime(2026, 2, 18)
+        if os47_start < date < os47_end:
             return os.path.join(self.config_values['forecast_moose_dir'], f'{date.year}.pp')
         return os.path.join(self.config_values['forecast_moose_dir'], f'{date:%Y%m}.pp')
 
@@ -273,7 +275,7 @@ class ComputeEqWavesIndices(Task):
             return True
         except Exception:
             logger.exception('EqWaves member processing failed for member %s', mem_label)
-            return False
+            raise
 
     def _init_config_values(self):
         if hasattr(self, 'config_values'):
@@ -288,10 +290,10 @@ class ComputeEqWavesIndices(Task):
             analysis_cfg.get('processed', '/tmp/salmon_processed/analysis'),
             'eqwaves',
         )
+        # Same layout DisplayEqWavesMaps reads: <processed>/eqwaves/<YYYYMMDD_HH>
         output_dir = os.path.join(
             model_cfg.get('processed', f'/tmp/salmon_processed/{model}'),
             'eqwaves',
-            self.context.recipe_name,
             self.context.date.strftime('%Y%m%d_%H'),
         )
 
@@ -360,8 +362,9 @@ class ComputeEqWavesIndices(Task):
         str_hr = date.strftime('%H')
         date_label = date.strftime('%Y%m%d_%H')
 
-        if all([
-            os.path.exists(os.path.join(self.config_values['output_dir'], f'vort_wave_{wn}_{date_label}Z_{mem_label}.nc'))
+        out_dir = self.config_values['output_dir']
+        if os.path.exists(os.path.join(out_dir, f'precipitation_amount_combined_{date_label}Z_{mem_label}.nc')) and all([
+            os.path.exists(os.path.join(out_dir, f'vort_wave_{wn}_{date_label}Z_{mem_label}.nc'))
             for wn in processor.wave_names
         ]):
             return
@@ -391,6 +394,9 @@ class ComputeEqWavesIndices(Task):
             if combined.coords('realization'):
                 combined.remove_coord('realization')
             combined.add_aux_coord(realiz_coord)
+            iris.save(combined, os.path.join(
+                self.config_values['output_dir'], f'{var}_combined_{date_label}Z_{mem_label}.nc'
+            ))
             cubes_to_process[var] = combined
 
         if len(cubes_to_process) < 3:
@@ -421,11 +427,9 @@ class ComputeEqWavesIndices(Task):
         v_wave_cube = processor.makes_5d_cube(v_wave, time_c, press_c, lat_c, lon_c)
         z_wave_cube = processor.makes_5d_cube(z_wave, time_c, press_c, lat_c, lon_c)
 
-        for wn in processor.wave_names:
-            idx = u_wave_cube.coord('wave_name').attributes[wn]
-            iris.save(u_wave_cube[idx], os.path.join(self.config_values['output_dir'], f'u_wave_{wn}_{date_label}Z_{mem_label}.nc'))
-            iris.save(v_wave_cube[idx], os.path.join(self.config_values['output_dir'], f'v_wave_{wn}_{date_label}Z_{mem_label}.nc'))
-            iris.save(z_wave_cube[idx], os.path.join(self.config_values['output_dir'], f'z_wave_{wn}_{date_label}Z_{mem_label}.nc'))
+        self._write_waves(u_wave_cube, 'u_wave', processor, date_label, mem_label)
+        self._write_waves(v_wave_cube, 'v_wave', processor, date_label, mem_label)
+        self._write_waves(z_wave_cube, 'z_wave', processor, date_label, mem_label)
 
         div = processor.derivative(u_wave_cube, 'longitude').regrid(u_wave_cube, iris.analysis.Linear())
         div += processor.derivative(v_wave_cube, 'latitude').regrid(u_wave_cube, iris.analysis.Linear())
@@ -433,10 +437,21 @@ class ComputeEqWavesIndices(Task):
         vort = processor.derivative(v_wave_cube, 'longitude').regrid(u_wave_cube, iris.analysis.Linear())
         vort -= processor.derivative(u_wave_cube, 'latitude').regrid(u_wave_cube, iris.analysis.Linear())
 
-        for wn in processor.wave_names:
-            idx = u_wave_cube.coord('wave_name').attributes[wn]
-            iris.save(div[idx], os.path.join(self.config_values['output_dir'], f'div_wave_{wn}_{date_label}Z_{mem_label}.nc'))
-            iris.save(vort[idx], os.path.join(self.config_values['output_dir'], f'vort_wave_{wn}_{date_label}Z_{mem_label}.nc'))
+        self._write_waves(div, 'div_wave', processor, date_label, mem_label)
+        self._write_waves(vort, 'vort_wave', processor, date_label, mem_label)
+
+    def _write_waves(self, wave_cube, var_name, processor, date_label, mem_label):
+        """Save one file per wave, tagged with the member so ensembles can merge."""
+        wave_cube.rename(var_name)
+        if wave_cube.coords('realization'):
+            wave_cube.remove_coord('realization')
+        wave_cube.add_aux_coord(iris.coords.DimCoord(
+            [int(mem_label)], standard_name='realization', var_name='realization'
+        ))
+        for idx, wn in enumerate(processor.wave_names):
+            iris.save(wave_cube[idx], os.path.join(
+                self.config_values['output_dir'], f'{var_name}_{wn}_{date_label}Z_{mem_label}.nc'
+            ))
 
     def _read_forecasts(self, date, files, var, fc_times):
         cubes = []
@@ -857,7 +872,7 @@ class DisplayEqWavesMaps(Task):
     def bokeh_plot_forecast_ensemble_probability_multiwave(self, date):
         """Generate all-wave ensemble-probability HTML maps for each lead time."""
         model = self.config_values['model']
-        mem_labels = [f'{fc:03d}' for fc in range(0, 17)]
+        mem_labels = [f'{fc:03d}' for fc in range(0, 18)]
 
         date_label = date.strftime('%Y%m%d_%H')
         outfile_dir = self.config_values[f'{model}_forecast_processed_dir']
@@ -872,13 +887,11 @@ class DisplayEqWavesMaps(Task):
         ]
         precip_files = [file for file in precip_files if os.path.exists(file)]
         if not precip_files:
-            logger.error('No precipitation files found in %s for %s', outfile_dir, date_label)
-            return
+            raise FileNotFoundError(f'No precipitation files found in {outfile_dir} for {date_label}')
 
         pr_cube = self.read_compute_ensemble_prob(precip_files, wname='Precip')
         if pr_cube is None:
-            logger.error('Unable to compute precipitation probability for %s', date_label)
-            return
+            raise ValueError(f'Unable to compute precipitation probability for {date_label}')
 
         ntimes = len(self.times2plot)
         data = [(i, l, d) for i, l, d in zip(range(ntimes), self.times2plot, self.create_dates_dt(pr_cube))]
@@ -891,8 +904,7 @@ class DisplayEqWavesMaps(Task):
             contour_cbar_title=shade_cbar_title,
         )
         if precip_prob is None:
-            logger.error('Unable to compute precipitation probability for %s', date_label)
-            return
+            raise ValueError(f'Unable to compute precipitation probability for {date_label}')
 
         for pressure_level in self.pressures:
             wname = 'Kelvin'
@@ -956,8 +968,7 @@ class DisplayEqWavesMaps(Task):
             )
 
             if any(prob is None for prob in [kelvin_prob, wmrg_prob, r1_prob, r2_prob]):
-                logger.warning('Skipping pressure %s due to missing wave probability inputs.', pressure_level)
-                continue
+                raise ValueError(f'Missing wave probability inputs for pressure {pressure_level}')
 
             for lead in self.times2plot:
                 wave_timestep_dic = {}

@@ -257,6 +257,19 @@ class TestRunner:
 class TestCLI:
     """Smoke tests for the salmon CLI entry point."""
 
+    def test_rebuild_flag_reaches_runner(self, tmp_path):
+        from click.testing import CliRunner
+        from salmon.cli import main
+
+        recipe = tmp_path / "recipe.yaml"
+        recipe.write_text("tasks: []\n")
+        with patch("salmon.cli.Runner") as runner:
+            result = CliRunner().invoke(main, [
+                "run", str(recipe), "--date", "2026-11-08", "--rebuild",
+            ])
+        assert result.exit_code == 0
+        assert runner.call_args.kwargs["rebuild"] is True
+
     def test_main_help(self):
         from click.testing import CliRunner
         from salmon.cli import main

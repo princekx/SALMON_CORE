@@ -24,6 +24,26 @@ salmon run recipes/mjo_mogreps.yaml --date 2026-02-12
 salmon run recipes/coldsurge.yaml --date 2026-02-12 --model gpm
 ```
 
+### Development Runner
+
+`dev_run.sh` is a convenience wrapper for running recipes during development. With no recipe specified, it runs every `recipes/*.yaml` file sequentially. Its current defaults are the date `2026-08-16`, model `mogreps`, and debug logging.
+
+```bash
+# Run every recipe with the defaults
+./dev_run.sh
+
+# Run one recipe (use the filename without .yaml)
+./dev_run.sh --recipe coldsurge
+
+# Override the date and model
+./dev_run.sh --recipe mjo_mogreps --date 2026-06-01 --model glosea
+
+# Disable debug logging
+./dev_run.sh --recipe coldsurge --no-debug
+```
+
+Use `--recipe all` to explicitly run all recipes. The date, model, and debug options apply to each recipe in an all-recipes run. Update the default date in `dev_run.sh` or pass `--date` when running a different forecast initialization date.
+
 ## Running with Cylc 8
 
 This project includes a ready-to-run Cylc 8 workflow to automate the execution of SALMON recipes.

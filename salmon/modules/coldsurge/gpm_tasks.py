@@ -14,7 +14,7 @@ from bokeh.palettes import GnBu9, RdPu9, TolRainbow12
 from salmon.core.task import Task
 from salmon.utils.moose import MooseClient
 from salmon.utils.config import load_global_config
-from salmon.utils.cube import read_winds_correctly, read_precip_correctly
+from salmon.utils.precipitation import normalise_daily_observation, product_period
 from salmon.utils.bokeh_utils import Vector
 import sys
 import warnings
@@ -56,7 +56,7 @@ class RetrieveGPMColdSurgeData(Task):
         if success:
             logger.info("GPM Cold Surge data retrieval complete.")
         else:
-            logger.warning("GPM Cold Surge data retrieval completed with errors.")
+            raise RuntimeError("GPM Cold Surge data retrieval failed")
 
     def _init_config_values(self):
         """Load and cache retrieval paths/config used by helper methods."""
@@ -104,10 +104,14 @@ class RetrieveGPMColdSurgeData(Task):
         current_date = start_date
         
         while current_date <= end_date:
-            gpm_filename = f"gpm_imerg_NRTlate_V07C_{current_date:%Y%m%d}_daily.nc"
-            gpm_filepath = os.path.join(raw_root, gpm_filename)
+            gpm_filepath = None
+            for version in ("V07C", "V07B"):
+                candidate = os.path.join(raw_root, f"gpm_imerg_NRTlate_{version}_{current_date:%Y%m%d}_daily.nc")
+                if os.path.exists(candidate):
+                    gpm_filepath = candidate
+                    break
             
-            if os.path.exists(gpm_filepath) and os.path.getsize(gpm_filepath) > 0:
+            if gpm_filepath is not None and os.path.getsize(gpm_filepath) > 0:
                 gpm_files_available.append((current_date, gpm_filepath))
                 logger.debug("Found GPM file: %s", gpm_filepath)
             
@@ -159,7 +163,7 @@ class DisplayGPMColdSurgeMaps(Task):
         if success:
             logger.info("GPM Cold Surge data retrieval complete.")
         else:
-            logger.warning("GPM Cold Surge data retrieval completed with errors.")
+            raise RuntimeError("GPM daily precipitation plotting failed")
 
     def _init_config_values(self):
         """Load and cache retrieval paths/config used by helper methods."""
@@ -329,7 +333,7 @@ class DisplayGPMColdSurgeMaps(Task):
             out_html = os.path.join(html_dir, f"Cold_surge_GPM_DailyMean_{date_label}.html")
             
             # Skip if plot already exists
-            if os.path.exists(out_html):
+            if os.path.exists(out_html) and not self.config.get("rebuild", self.context.get_config("rebuild", False)):
                 logger.debug("Plot already exists for %s. Skipping.", date_label)
                 continue
             
@@ -338,6 +342,7 @@ class DisplayGPMColdSurgeMaps(Task):
                 cube = iris.load_cube(gpm_data_file, "precipitation_flux")
                 # Subset to display bounds
                 cube = cube.intersection(latitude=DISPLAY_LAT_BOUNDS, longitude=DISPLAY_LON_BOUNDS)
+                cube = normalise_daily_observation(cube, file_date)
                 
                 logger.debug("Loaded GPM daily mean cube for %s: shape=%s", date_label, cube.shape)
                 
@@ -358,8 +363,9 @@ class DisplayGPMColdSurgeMaps(Task):
                 )
                 plot = self._add_map_outline(plot)
                 
-                title = "GPM Daily Mean Precipitation"
-                subtitle = f"Valid date: {date_label}"
+                period = product_period(cube, 0, date)
+                title = "GPM 24-hour Total Precipitation"
+                subtitle = f"UTC: {period['valid_from_utc']} to {period['valid_to_utc']}"
                 plot.add_layout(Title(text=subtitle, text_font_style="italic"), "above")
                 plot.add_layout(Title(text=title, text_font_size="12pt"), "above")
                 

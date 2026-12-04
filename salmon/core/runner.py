@@ -19,7 +19,7 @@ class Runner:
         recipe (dict): The loaded recipe configuration.
         context (Context): The shared runtime context.
     """
-    def __init__(self, recipe_path: str, date: datetime, model: str = None, debug: bool = False):
+    def __init__(self, recipe_path: str, date: datetime, model: str = None, debug: bool = False, rebuild: bool = False):
         """Initialize the Runner.
 
         Args:
@@ -40,6 +40,8 @@ class Runner:
             recipe_name = os.path.splitext(os.path.basename(recipe_path))[0]
             
         context_config = dict(self.recipe.get('defaults', {}))
+        if rebuild:
+            context_config['rebuild'] = True
         if self.model:
             context_config['model'] = self.model
 

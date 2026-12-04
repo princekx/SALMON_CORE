@@ -106,9 +106,10 @@ def read_olr_correctly(files: List[str], lbproc: int = 0) -> iris.cube.Cube:
                 filtered_fields.append(field)
         
         cube_field_pairs = load_pairs_from_fields(filtered_fields)
+        # Files hold several OLR fields; keep the last one per file (one per forecast day), as production does.
         for cube, field in cube_field_pairs:
             cube.attributes['lbproc'] = field.lbproc
-            cubes.append(cube)
+        cubes.append(cube)
 
     iris.util.equalise_attributes(cubes)
     return iris.cube.CubeList(cubes).merge_cube()

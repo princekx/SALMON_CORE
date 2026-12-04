@@ -8,6 +8,8 @@ tasks:
   - name: "Display Monsoon Indices"
     module: salmon.modules.indices.tasks
     class: DisplayMonsoonIndices
+    config:
+      members: 18
 
 #  - name: "Compute BSISO Indices"
 #    module: salmon.modules.bsiso.tasks
