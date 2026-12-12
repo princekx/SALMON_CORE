@@ -948,6 +948,8 @@ class DisplayMogrepsColdSurgeMaps(Task):
               "variable": "precipitation_amount",
               "longitude": [...],
               "latitude": [...],
+              "wind_longitude": [...],
+              "wind_latitude": [...],
               "products": [
                 {
                   "lead_hours": 0,
@@ -972,6 +974,8 @@ class DisplayMogrepsColdSurgeMaps(Task):
 
         lons = precip_mean[0].coord("longitude").points
         lats = precip_mean[0].coord("latitude").points
+        wind_lons = u850_mean[0].coord("longitude").points
+        wind_lats = u850_mean[0].coord("latitude").points
         ntimes = len(precip_mean.coord("forecast_period").points)
 
         model = self.config_values["model"]
@@ -988,6 +992,8 @@ class DisplayMogrepsColdSurgeMaps(Task):
             "daily_window": "00-00 UTC",
             "longitude": [float(x) for x in lons],
             "latitude": [float(y) for y in lats],
+            "wind_longitude": [float(x) for x in wind_lons],
+            "wind_latitude": [float(y) for y in wind_lats],
             "products": [],
         }
 

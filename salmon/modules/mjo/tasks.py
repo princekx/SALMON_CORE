@@ -1,4 +1,5 @@
 import os
+import glob
 import logging
 import datetime
 import sys
@@ -19,6 +20,8 @@ from salmon.core.task import Task
 from salmon.utils.moose import MooseClient
 from salmon.utils.config import load_global_config
 from salmon.utils.cube import regrid_to_obs, load_obs_grid, remove_um_version
+from salmon.modules.mjo.native import NativeMJOIndices
+from salmon.modules.mjo.mjocast import Reference, VARIABLES, LONGITUDES, archive_directory
 import warnings
 # Set the global warning filter to ignore all warnings
 warnings.simplefilter("ignore")
@@ -99,6 +102,36 @@ class RetrieveAnalysisData(Task):
             
             if not success:
                 logger.warning(f"Failed to retrieve {filemoose}")
+
+class RetrieveIFSAnalysisData(Task):
+    """Retrieve and combine 201 daily IFS analysis-like samples for MJO."""
+
+    def run(self):
+        from salmon.utils.ifs_analysis import IFSAnalysis, combine_history
+
+        history = IFSAnalysis(
+            load_global_config().get('ifs', {}),
+            download=self.config.get('download', True),
+        )
+        num_days = int(self.config.get('num_prev_days', 201))
+        if num_days < 1:
+            raise ValueError('num_prev_days must be positive')
+        date = self.context.date.replace(hour=0, minute=0, second=0, microsecond=0)
+        dates = [date - datetime.timedelta(days=i) for i in reversed(range(num_days))]
+        logger.info('Preparing %s days of IFS MJO analysis history ending %s', num_days, date)
+        if self.config.get('parallel', True):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(self.config.get('max_workers', 4))) as pool:
+                combine_history(
+                    pool.map(history.mjo_day, dates), ('olr', 'u850', 'u200'),
+                    dates, history.processed, 'mjo',
+                )
+        else:
+            combine_history(
+                map(history.mjo_day, dates), ('olr', 'u850', 'u200'),
+                dates, history.processed, 'mjo',
+            )
+        logger.info('IFS MJO analysis history complete.')
+
 
 class CombineAnalysisData(Task):
     """Task to combine 201 days of analysis data into daily means."""
@@ -355,253 +388,105 @@ class RetrieveMogrepsData(Task):
             futures = [executor.submit(self._retrieve_fc_data, *task) for task in tasks]
             return all(f.result() for f in concurrent.futures.as_completed(futures))
         
-class ComputeMJOIndices(Task):
-    """Task to compute MJO (RMM) indices from combined data."""
-    def __init__(self, context, config):
-        super().__init__(context, config)
-        self.num_prev_days = 201
-        self.nanalysis2write = 40
-        self.nforecasts = 7 # MOGREPS specific
-        self.data_dir = os.path.join(os.path.dirname(__file__), 'data')
-        self.obs_grid = load_obs_grid(_THIS_DIR)
-        
+
+
+class ComputeMJOIndices(NativeMJOIndices):
+    """Compute MJOcast-method RMMs without reading or overwriting native results."""
+
     def run(self):
-        date = self.context.date
-        model = self.context.get_config('model', 'mogreps')
-        parallel = self.config.get('parallel', True)
-        global_config = load_global_config()
-        analysis_config = global_config.get('analysis', {})
-        model_config = global_config.get(model, {})
-        
-        analysis_processed_dir = analysis_config.get('processed', '/tmp/salmon_processed/analysis')
-        model_processed_dir = model_config.get('processed', f'/tmp/salmon_processed/{model}')
-        archive_base = model_config.get('archive', f'/tmp/salmon_archive/{model}')
-        
-        recipe_processed_dir = os.path.join(model_processed_dir, 'mjo')
-        archive_dir = os.path.join(archive_base, 'mjo', 'rmms', date.strftime("%Y%m%d"))
-        
-        if not os.path.exists(recipe_processed_dir):
-            os.makedirs(recipe_processed_dir, exist_ok=True)
-        if not os.path.exists(archive_dir):
-            os.makedirs(archive_dir, exist_ok=True)
+        if self.context.get_config("mjo_method", "mjocast") != "mjocast":
+            raise ValueError("Use salmon.modules.mjo.native.NativeMJOIndices for the native method")
+        settings = self._global_config().get("mjo", {})
+        self.reference = Reference.load(self.config.get("reference_dir", settings.get("reference_dir")))
+        super().run()
 
-        logger.info(f"Computing MJO indices for {date} (Model: {model})...")
-        
-        members = self._get_all_members(date)
-        
-        # Load analysis cubes once
-        analysis_cubes = self._load_analysis_cubes(date, analysis_processed_dir)
-        print(f"Loaded analysis cubes for variables: {list(analysis_cubes.keys())}")
+    def _global_config(self):
+        return load_global_config()
 
-        if parallel:
-            max_workers = int(self.config.get('max_workers', os.environ.get('SLURM_CPUS_PER_TASK', 8)))
-            with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
-                futures = [executor.submit(self._process_member, mem, date, model, model_config, 
-                                           analysis_cubes, recipe_processed_dir, archive_dir) 
-                           for mem in members]
-                for future in futures:
-                    future.result()
-        else:
-            for mem in members:
-                self._process_member(mem, date, model, model_config, analysis_cubes, recipe_processed_dir, archive_dir)
-            
-        logger.info(f"MJO indices computed and archived to {archive_dir}")
-
-    def _get_all_members(self, date):
-        # Using 00Z and 12Z members for MOGREPS
-        return [f"{m:03d}" for m in range(18)] # Simplified for now, can be expanded
+    def _archive_dir(self, archive_base, date):
+        return archive_directory(archive_base, date)
 
     def _load_analysis_cubes(self, date, analysis_processed_dir):
-        cubes = {}
-        for var in ['olr', 'u850', 'u200']:
-            path = os.path.join(analysis_processed_dir, 'mjo', var, f"{var}_mean_nrt_{date.strftime('%Y%m%d')}.nc")
-            print(f"Loading analysis cube for {var} from {path}")
-            cubes[var] = iris.load_cube(path)
+        cubes = super()._load_analysis_cubes(date, analysis_processed_dir)
+        if self.context.get_config("model", "mogreps") == "ifs":
+            from salmon.utils.ifs_analysis import SOURCE
+            for name, cube in cubes.items():
+                if cube.attributes.get("analysis_source") != SOURCE:
+                    raise ValueError(f"{name}: IFS MJO requires IFS analysis history, not shared GL-MN data")
         return cubes
 
-    def _process_member(self, mem, date, model, model_config, analysis_cubes, processed_dir, archive_dir):
-        logger.info(f"Processing member {mem}...")
-        
-        raw_dir = model_config.get('raw', '/tmp/salmon_raw/mogreps')
-        fc_times = [f"{fct:03d}" for fct in np.arange(24, 174, 24)]
-        
-        # 1. Combine Analysis and Forecast per variable
-        anom_120_filenames = {}
-        for varname in ['olr', 'u850', 'u200']:
-            var_dir = os.path.join(processed_dir, 'mjo', varname)
-            os.makedirs(var_dir, exist_ok=True)
-            
-            concated_file = os.path.join(var_dir, f"{varname}_concat_nrt_{date.strftime('%Y%m%d')}_{mem}.nc")
-            sm120d_outfile = os.path.join(var_dir, f"{varname}_120dm_40sn_nrt_{date.strftime('%Y%m%d')}_{mem}.nc")
-            anom_120_filenames[varname] = sm120d_outfile
+    def _tropical_values(self, cube, name):
+        cube = cube.copy()
+        cube.convert_units("W m-2" if name == "olr" else "m s-1")
+        cube = cube.extract(iris.Constraint(
+            latitude=lambda value: -15 <= value <= 15,
+            longitude=lambda value: 0 <= value <= 360,
+        ))
+        if cube is None:
+            raise ValueError(f"No tropical MJO {name} data")
+        np.testing.assert_array_equal(cube.coord("longitude").points, LONGITUDES)
+        np.testing.assert_array_equal(cube.coord("latitude").points, np.arange(-15, 15.1, 2.5))
+        values = cube.collapsed("latitude", iris.analysis.MEAN).data
+        if np.ma.is_masked(values) or not np.isfinite(values).all():
+            raise ValueError(f"Missing tropical MJO {name} data")
+        return np.asarray(values)
 
-            if not os.path.exists(sm120d_outfile):
-                if not os.path.exists(concated_file):
-                    from salmon.utils.cube import read_olr_correctly, read_winds_correctly
-                    mog_files = [os.path.join(raw_dir, date.strftime("%Y%m%d"), mem, f"englaa_pd{fct}.pp") for fct in fc_times]
-                    
-                    if varname == 'olr':
-                        fc_cube = read_olr_correctly(mog_files)
-                    elif varname == 'u850':
-                        fc_cube = read_winds_correctly(mog_files, 'x_wind', pressure_level=850)
-                    elif varname == 'u200':
-                        fc_cube = read_winds_correctly(mog_files, 'x_wind', pressure_level=200)
-                    
-                    # regrid to analysis grid which is the same as obs grid
-                    fc_cube = regrid_to_obs(fc_cube, self.obs_grid)
-                    # Concatenate analysis and forecast cubes
-                    cat_cube = self._concat_analysis_fcast(analysis_cubes[varname], fc_cube)
-                    # Save concatenated cube for potential debugging/reuse
-                    iris.save(cat_cube, concated_file, netcdf_format='NETCDF4_CLASSIC')
-                else:
-                    cat_cube = iris.load_cube(concated_file)
-
-                # 2. Scientific Pre-processing
-                harfile = os.path.join(self.data_dir, f"{varname}.nr.79to01.m+3har.nc")
-                cube = self._remove3har(cat_cube, harfile)
-                cube = cube.extract(self._region([0, -40, 360, 40]))
-                cube = self._remRunMean(cube)
-                
-                # Subset to 40 days analysis + forecast
-                cube = cube[-(self.nanalysis2write + self.nforecasts):]
-                iris.save(cube, sm120d_outfile, netcdf_format="NETCDF3_CLASSIC")
-
-        # 3. Compute RMMs
-        rmm_file = os.path.join(archive_dir, f"createdPCs.15sn.{date.strftime('%Y%m%d')}.fcast.{mem}.txt")
-        self._compute_rmms(anom_120_filenames, rmm_file)
-
-    def _concat_analysis_fcast(self, analysis_cube, fcast_cube):
-        # Adapted from production logic
-        nfcast_days = fcast_cube.shape[0]
-        time_coord = analysis_cube.coord('time')
-        time_unit = time_coord.units
-        ntime_analysis = analysis_cube.shape[0]
-        ntime_total = ntime_analysis + nfcast_days
-
-        # Infer the native daily step from analysis data and extend it across forecasts.
-        if ntime_analysis > 1:
-            time_step = float(np.median(np.diff(time_coord.points)))
-        else:
-            time_step = 24.0
-        time_points = time_coord.points[0] + np.arange(ntime_total) * time_step
-        
-        cat_cube_list = iris.cube.CubeList([analysis_cube[0].copy() for _ in range(ntime_total)])
-        for n, cube in enumerate(cat_cube_list):
-            cube.coord('time').points = np.array([time_points[n]])
-            if cube.coord('time').bounds is not None:
-                half_step = 0.5 * time_step
-                cube.coord('time').bounds = np.array([[time_points[n] - half_step, time_points[n] + half_step]])
-        
-        cat_cube = cat_cube_list.merge_cube()
-        cat_cube.data = np.concatenate((analysis_cube.data, fcast_cube.data))
-        return cat_cube
-
-    def _remove3har(self, cube, harfile):
-        mm = iris.load_cube(harfile, 'mm')
-        aa = iris.load_cube(harfile, 'aa')
-        bb = iris.load_cube(harfile, 'bb')
-
-        time_coord_name = 'time' if cube.coords('time') else 'forecast_time'
-        
-        if 'julian_day' not in [c.name() for c in cube.coords()]:
-            iris.coord_categorisation.add_day_of_year(cube, time_coord_name, name='julian_day')
-            
-        anom = cube.copy()
-        for i, t in enumerate(cube.coord('julian_day').points):
-            seasonal_cycle = (mm.data + 
-                aa.data[0] * np.cos(2*np.pi*(t-1)/365.0) + bb.data[0] * np.sin(2*np.pi*(t-1)/365.0) +
-                aa.data[1] * np.cos(2*np.pi*(t-1)*2/365.0) + bb.data[1] * np.sin(2*np.pi*(t-1)*2/365.0) +
-                aa.data[2] * np.cos(2*np.pi*(t-1)*3/365.0) + bb.data[2] * np.sin(2*np.pi*(t-1)*3/365.0))
-            anom.data[i] = cube.data[i] - seasonal_cycle
-        return anom
-
-    def _region(self, coords):
-        return iris.Constraint(longitude=lambda c: coords[0] <= c <= coords[2],
-                               latitude=lambda c: coords[1] <= c <= coords[3])
-
-    def _remRunMean(self, cube, NN=120):
-        ntime = cube.shape[0]
-        runmean = cube.copy()
-        for n in range(1, ntime):
-            if n < NN:
-                runmean.data[n] = np.mean(cube.data[:n+1], axis=0)
+    def _process_member(self, mem, date, model, model_config, analysis_cubes,
+                        processed_dir, archive_dir, ifs_member_fields=None):
+        daily = []
+        common_dates = None
+        analysis_days = None
+        for name in VARIABLES:
+            analysis = analysis_cubes[name]
+            time = analysis.coord("time")
+            dates = pd.DatetimeIndex([
+                datetime.datetime(value.year, value.month, value.day)
+                for value in time.units.num2date(time.points)
+            ])
+            if common_dates is None:
+                common_dates, analysis_days = dates, len(dates)
+            elif not common_dates.equals(dates):
+                raise ValueError("MJO analysis variable dates disagree")
+            if dates[-1] != pd.Timestamp(date).normalize():
+                raise ValueError(f"MJO analysis {name} does not end on {date:%Y-%m-%d}")
+            history = self._tropical_values(analysis, name)
+            if ifs_member_fields is not None:
+                # The IFS adapter returns arrays on the exact observation grid.
+                forecast_values = []
+                for values in ifs_member_fields[name]:
+                    field = self.obs_grid.copy(data=values)
+                    field.units = "W m-2" if name == "olr" else "m s-1"
+                    forecast_values.append(self._tropical_values(field, name))
+                future = np.stack(forecast_values)
             else:
-                runmean.data[n] = np.mean(cube.data[n-NN:n], axis=0)
-        return cube - runmean
-
-    def _compute_rmms(self, anom_120_filenames, rmm_file_name):
-        eigenfile = os.path.join(self.data_dir, 'olr+u850+u200.anom-sst1-120dm.79-.15snAv.ASCII')
-        
-        with open(eigenfile, 'r') as f:
-            lines = f.readlines()
-        
-        # Parse ASCII eigenfile (simplified based on production logic)
-        header = list(map(int, lines[1].split()))
-        nspace = header[3]
-        num = header[4]
-        nsp1, nsp2, nsp3 = header[6:9]
-        
-        eigval = np.array([float(x.strip()) for x in lines[13:13+nspace]])
-        eigvec = np.array([float(x.strip()) for x in lines[446:446+nspace*num]])
-        eigvec = np.transpose(eigvec.reshape(num, nspace), axes=(1, 0))
-        norm = np.array([float(x.strip()) for x in lines[9087:9087+nspace]])
-        databar = np.array([float(x.strip()) for x in lines[9520:9520+nspace]])
-
-        # Load first cube for dimensions
-        sample_cube = iris.load_cube(anom_120_filenames['olr'])
-        sample_cube = sample_cube.extract(self._region([0, -15, 357.5, 15]))
-        sample_cube = sample_cube.collapsed(['latitude'], iris.analysis.MEAN)
-        ntime, mlon = sample_cube.shape
-        
-        cdata = np.zeros((ntime, 3 * mlon))
-        for n, var in enumerate(['olr', 'u850', 'u200']):
-            cube = iris.load_cube(anom_120_filenames[var])
-            cube = cube.extract(self._region([0, -15, 357.5, 15]))
-            cube = cube.collapsed(['latitude'], iris.analysis.MEAN)
-            cdata[:, n*mlon:(n+1)*mlon] = cube.data
-            
-        rmm1s, rmm2s, phases, amps = [], [], [], []
-        phi = np.array([202.5, 247.5, 292.5, 337.5, 22.5, 67.5, 112.5, 157.5])
-        
-        for t in range(ntime):
-            datmat = (cdata[t, :] - databar) / norm
-            pc = (np.dot(np.transpose(eigvec[0:nsp1, 0:2]), datmat[0:nsp1]) +
-                  np.dot(np.transpose(eigvec[nsp1:nsp2, 0:2]), datmat[nsp1:nsp2]) +
-                  np.dot(np.transpose(eigvec[nsp2:nsp3, 0:2]), datmat[nsp2:nsp3]))
-            pc = pc / np.sqrt(eigval[0:2])
-            
-            ag = (360. / (2. * np.pi)) * np.arctan2(pc[1], pc[0])
-            if ag < 0: ag += 360.
-            if ag >= 360.: ag -= 360.
-            
-            pa = 0
-            for ipa in range(8):
-                phiminus, phiplus = phi[ipa] - 22.5, phi[ipa] + 22.5
-                if phiminus < 0: phiminus += 360.
-                if phiplus >= 360.: phiplus -= 360.
-                
-                if phiminus < phiplus:
-                    if ag >= phiminus and ag < phiplus: pa = ipa + 1
-                else:
-                    if ag >= phiminus or ag < phiplus: pa = ipa + 1
-            
-            rmm1s.append(pc[0])
-            rmm2s.append(pc[1])
-            phases.append(pa)
-            amps.append(np.sqrt(pc[0]**2 + pc[1]**2))
-
-        # Save to CSV using pandas (same columns as the production RMM files)
-        time = sample_cube.coord('time')
-        dates = time.units.num2date(time.points)
-        df = pd.DataFrame({
-            'year': [d.year for d in dates],
-            'month': [d.month for d in dates],
-            'day': [d.day for d in dates],
-            'rmm1': rmm1s, 'rmm2': rmm2s, 'phase': phases, 'amp': amps
-        })
-        df['label'] = ['analysis'] * (ntime - self.nforecasts) + ['forecast'] * self.nforecasts
-        df.to_csv(rmm_file_name, index=False)
-        logger.info(f"Saved RMMs to {rmm_file_name}")
+                forecast = self._forecast_cube(name, mem, date, model_config, ifs_member_fields)
+                future = self._tropical_values(forecast, name)
+            if future.shape != (self.nforecasts, 145):
+                raise ValueError(f"Incomplete MJO forecast {name} for member {mem}")
+            daily.append(np.concatenate([history, future]))
+        forecast_dates = pd.date_range(common_dates[-1] + pd.Timedelta(days=1), periods=self.nforecasts)
+        result = self.reference.compute(
+            np.stack(daily, axis=1), common_dates.append(forecast_dates), analysis_days,
+            self.nanalysis2write, self.nforecasts,
+        )
+        os.makedirs(archive_dir, exist_ok=True)
+        output = os.path.join(archive_dir, f"createdPCs.15sn.{date:%Y%m%d}.fcast.{mem}.txt")
+        provenance = {
+            **self.reference.provenance, "model": model, "member": mem,
+            "initialization_date": date.strftime("%Y-%m-%d"),
+            "analysis_source": "IFS T+0" if model == "ifs" else "GL-MN",
+        }
+        try:
+            result.to_csv(f"{output}.tmp", index=False)
+            with open(f"{output}.json.tmp", "w", encoding="utf-8") as stream:
+                json.dump(provenance, stream, indent=2)
+            os.replace(f"{output}.json.tmp", f"{output}.json")
+            os.replace(f"{output}.tmp", output)
+        finally:
+            for path in (f"{output}.tmp", f"{output}.json.tmp"):
+                if os.path.exists(path):
+                    os.unlink(path)
+        logger.info("Saved MJOcast RMMs to %s", output)
 
 
 class DisplayMJOIndices(Task):
@@ -614,15 +499,17 @@ class DisplayMJOIndices(Task):
         date = self.context.date
         model = self.context.get_config('model', 'mogreps')
         model_config = load_global_config()[model]
-        archive_dir = os.path.join(
-            model_config['archive'], 'mjo', 'rmms', date.strftime('%Y%m%d')
+        archive_dir = archive_directory(
+            model_config['archive'], date, self.context.get_config('mjo_method', 'mjocast')
         )
         plot_dir = os.path.join(model_config['plots'], 'mjo', 'plot_ens')
         frames = []
-        for member in range(18):
-            filename = os.path.join(
-                archive_dir, f'createdPCs.15sn.{date:%Y%m%d}.fcast.{member:03d}.txt'
-            )
+        member_files = sorted(glob.glob(
+            os.path.join(archive_dir, f'createdPCs.15sn.{date:%Y%m%d}.fcast.*.txt')))
+        if not member_files:
+            raise FileNotFoundError(f'No RMM member files in {archive_dir}')
+        for filename in member_files:
+            member = int(filename.rsplit('.', 2)[-2])
             frame = pd.read_csv(filename)
             frame['date'] = pd.to_datetime(frame[['year', 'month', 'day']]).dt.strftime('%Y-%m-%d')
             if not np.isfinite(frame[['rmm1', 'rmm2', 'amp']].to_numpy()).all():

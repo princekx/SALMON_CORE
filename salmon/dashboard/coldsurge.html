@@ -1,0 +1,2353 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>SALMON Tropical Precipitation Maps</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <link rel="stylesheet" href="vendor/leaflet.css" />
+  <link rel="stylesheet" href="vendor/flatpickr.min.css" />
+  <script src="vendor/leaflet.js"></script>
+  <script src="vendor/d3.min.js"></script>
+  <script src="vendor/flatpickr.min.js"></script>
+  <script src="vendor/basemap.js"></script>
+  <script src="manifest.js"></script>
+
+  <style>
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #0f172a;
+    }
+
+    #map { height: 100vh; background: #dbeafe; }
+
+    #panel {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      z-index: 1000;
+      width: 250px;
+      box-sizing: border-box;
+      padding: 5px 10px 8px 5px;
+
+      /* Semi-transparent professional widget */
+      background: rgba(255, 255, 255, 0.34);
+      border: 1px solid rgba(255, 255, 255, 0.4);
+      border-radius: 12px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    .widget-toggle {
+      position: absolute;
+      top: 6px;
+      right: 8px;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid #94a3b8;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.85);
+      cursor: pointer;
+      line-height: 1;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    #panel .panel-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.32);
+    }
+
+    #panelToggle.widget-toggle {
+      position: static;
+      display: grid;
+      place-items: center;
+      flex: 0 0 36px;
+      width: 36px;
+      height: 36px;
+      border: 1px solid rgba(100, 116, 139, 0.24);
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.52);
+      color: #334155;
+      box-shadow: 0 2px 7px rgba(15, 23, 42, 0.1);
+      transition: background .15s ease, box-shadow .15s ease, transform .15s ease;
+    }
+
+    #panelToggle.widget-toggle:hover {
+      background: rgba(255, 255, 255, 0.78);
+      box-shadow: 0 4px 10px rgba(15, 23, 42, 0.14);
+      transform: translateY(-1px);
+    }
+
+    #panelToggle.widget-toggle:focus-visible {
+      outline: 3px solid rgba(14, 165, 233, 0.36);
+      outline-offset: 2px;
+    }
+
+    .hamburger-icon {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .hamburger-icon span {
+      width: 16px;
+      height: 2px;
+      border-radius: 2px;
+      background: currentColor;
+    }
+
+    #panelHeading { min-width: 0; }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: 0.1px;
+      color: #0f172a;
+    }
+    .panel-subtitle {
+      margin-top: 3px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      color: #64748b;
+    }
+
+    #panel.collapsed {
+      width: 38px;
+      min-width: 38px;
+      padding: 0;
+      background: transparent;
+      border: 0;
+      box-shadow: none;
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+    #panel.collapsed > :not(.panel-header) { display: none; }
+    #panel.collapsed .panel-header { margin: 0; padding: 0; border: 0; }
+    #panel.collapsed #panelHeading { display: none; }
+    #panel.collapsed #panelToggle.widget-toggle { flex-basis: 36px; width: 36px; height: 36px; }
+
+    #panel label {
+      display: inline-block;
+      width: 130px;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      color: #334155;
+      text-transform: uppercase;
+    }
+
+    #panel select,
+    #panel input {
+      width: 100px;  /* was 200px */
+      height: 32px;
+      padding: 4px 8px;
+      font-family: inherit;
+      font-size: 13px;
+      color: #0f172a;
+      background: rgba(255, 255, 255, 0.76);
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      outline: none;
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+
+    #panel select:focus,
+    #panel input:focus {
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+    }
+
+    #fileNameLabel {
+      display: inline-block;
+      max-width: 210px;
+      vertical-align: middle;
+      font-size: 12px;
+      font-weight: 500;
+      color: #1e3a8a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #fileNameWrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      vertical-align: middle;
+      max-width: 230px;
+    }
+
+    #fileNameLabel.is-loading {
+      color: #334155;
+    }
+
+    #fileLoadingSpinner {
+      width: 11px;
+      height: 11px;
+      border-radius: 999px;
+      border: 2px solid #bfdbfe;
+      border-top-color: #2563eb;
+      opacity: 0;
+      visibility: hidden;
+      animation: file-spin 0.8s linear infinite;
+      transition: opacity 0.14s ease;
+      flex: 0 0 11px;
+    }
+
+    #fileLoadingSpinner.active {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    @keyframes file-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    #status {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(148, 163, 184, 0.35);
+      white-space: pre-line;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #334155;
+    }
+
+    .row { margin-bottom: 8px; }
+
+    .legend {
+      position: relative;
+      background: rgba(255, 255, 255, 0.54);
+      border: 1px solid rgba(148, 163, 184, 0.5);
+      border-radius: 10px;
+      padding: 34px 12px 10px;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+      font-family: "Segoe UI", Roboto, Arial, sans-serif;
+      font-size: 12px;
+      line-height: 1.35;
+      color: #0f172a;
+      min-width: 130px;
+    }
+
+    .legend.collapsed {
+      width: 32px;
+      min-width: 0;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      background: none;
+      box-shadow: none;
+    }
+
+    .legend.collapsed > :not(.legend-toggle) { display: none; }
+    .legend.collapsed .legend-toggle { position: static; width: 32px; height: 32px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.25); }
+
+    .legend .title {
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .legend .item {
+      display: flex;
+      align-items: center;
+      margin: 3px 0;
+      gap: 7px;
+    }
+
+    .legend .swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      border: 1px solid rgba(15, 23, 42, 0.18);
+      flex: 0 0 14px;
+    }
+
+    .lead-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      vertical-align: middle;
+    }
+
+    .lead-nav button {
+      width: 32px;
+      height: 32px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.72);
+      color: #0f172a;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .lead-nav button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    #leadSelect {
+      width: 90px;   /* was 120px */
+    }
+
+    .layer-toolbar {
+      background: rgba(255, 255, 255, 0.56);
+      border: 1px solid rgba(148, 163, 184, 0.5);
+      border-radius: 10px;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+      padding: 8px;
+      min-width: 260px;
+      font-family: "Segoe UI", Roboto, Arial, sans-serif;
+    }
+
+    .layer-toolbar label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.25px;
+      text-transform: uppercase;
+      color: #334155;
+    }
+
+    .layer-toolbar select {
+      width: 100%;
+      height: 32px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.78);
+      color: #0f172a;
+      font-size: 13px;
+      padding: 4px 8px;
+      outline: none;
+    }
+
+    .layer-toolbar select:focus {
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+    }
+
+    #panel #windToggle {
+      width: 14px;
+      height: 14px;
+      margin: 0;
+      padding: 0;
+      vertical-align: middle;
+      accent-color: #0284c7;
+    }
+
+    #topbar {
+      position: absolute;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 1000;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      max-width: calc(100vw - 140px);
+      pointer-events: none;
+    }
+    #topbar .tb-group {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px;
+      background: rgba(255, 255, 255, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 12px;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    #topbar .tb-btn {
+      min-width: 32px;
+      height: 32px;
+      padding: 0 12px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      background: rgba(255, 255, 255, 0.7);
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    #topbar .tb-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.95); }
+    #topbar .tb-btn.active { color: #fff; background: #2563eb; border-color: #1d4ed8; }
+    #topbar .tb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    #topbar #dateSelect {
+      width: 108px;
+      height: 32px;
+      padding: 4px 8px;
+      text-align: center;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      color: #0f172a;
+      background: rgba(255, 255, 255, 0.76);
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+    }
+
+    #topbar #leadSelect {
+      width: 84px;
+      height: 32px;
+      padding: 4px 6px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      color: #0f172a;
+      background: rgba(255, 255, 255, 0.76);
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+    }
+    .export-btns { display: inline-flex; gap: 6px; }
+    .export-btns button {
+      width: 52px; height: 30px; font-family: inherit; font-size: 12px; font-weight: 600;
+      color: #334155; background: rgba(255, 255, 255, 0.7); border: 1px solid #cbd5e1;
+      border-radius: 8px; cursor: pointer;
+    }
+    .export-btns button:hover { background: rgba(255, 255, 255, 0.95); }
+    #panel { top: 14px; }
+    #topbar { left: 280px; right: 14px; transform: none; justify-content: flex-start; max-width: none; }
+    .leaflet-top.leaflet-right { margin-top: 62px; }
+    #panel .panel-header { margin-bottom: 8px; padding-bottom: 6px; }
+    #panel.collapsed { width: 38px; }
+    #panel .row { display: flex; align-items: center; margin-bottom: 6px; }
+    #panel label { width: 92px; flex: 0 0 92px; margin: 0; font-size: 10.5px; }
+    #panel select { width: 110px; }
+    #fileNameLabel { max-width: 120px; font-size: 11px; }
+    #status { font-size: 10.5px; margin-top: 6px; padding-top: 6px; }
+    .leaflet-left .leaflet-control { margin-left: 14px; }
+    .leaflet-bottom .leaflet-control { margin-bottom: 14px; }
+    .leaflet-control-zoom a {
+      background: rgba(255, 255, 255, 0.58);
+      color: #334155;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    .leaflet-control-zoom a:hover { background: rgba(255, 255, 255, 0.82); }
+    .map-tools {
+      display: flex;
+      max-width: calc(100vw - 28px);
+      padding: 4px;
+      gap: 4px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(8px);
+    }
+    .map-tools .map-tool-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    .map-tools.collapsed .map-tool-actions { display: none; }
+    .map-tools button, .plot-save button {
+      min-height: 30px;
+      padding: 4px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.8);
+      color: #334155;
+      font: 600 12px system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .map-tools button:hover, .plot-save button:hover { background: #e2e8f0; }
+    .map-tools button[aria-pressed="true"] { background: #dbeafe; border-color: #3b82f6; color: #1e40af; }
+    .map-tools button:disabled { opacity: 0.45; cursor: default; }
+    .plot-save { display: flex; gap: 6px; margin-top: 6px; }
+    #map.point-select { cursor: crosshair; }
+    .map-tools button.icon-button, .plot-save button.icon-button, .export-btns button.icon-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      padding: 6px;
+      flex: 0 0 32px;
+    }
+    .button-icon { width: 18px; height: 18px; pointer-events: none; }
+  </style>
+</head>
+<body>
+
+<div id="panel">
+  <div class="panel-header">
+    <button id="panelToggle" class="widget-toggle menu-toggle" type="button" title="Hide menu (H)" aria-label="Hide menu (H)" aria-expanded="true">
+      <span class="hamburger-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+    </button>
+    <div id="panelHeading">
+      <div class="panel-title">Tropical Precipitation &amp; Winds</div>
+      <div class="panel-subtitle">Map options</div>
+    </div>
+  </div>
+  <div class="row" id="windRow" style="display:none">
+    <label for="windToggle">wind vectors</label>
+    <input id="windToggle" type="checkbox" />
+  </div>
+  <div class="row">
+    <label>file</label>
+    <span id="fileNameWrap">
+      <span id="fileNameLabel">-</span>
+      <span id="fileLoadingSpinner" aria-hidden="true"></span>
+    </span>
+  </div>
+  <div class="row" id="thresholdRow">
+    <label for="thresholdSelect">threshold mm/d</label>
+    <select id="thresholdSelect"></select>
+  </div>
+  <div class="row">
+    <label for="renderStyleSelect">render style</label>
+    <select id="renderStyleSelect">
+      <option value="contours">Contours</option>
+      <option value="pcolormesh">Pcolormesh</option>
+    </select>
+  </div>
+  <div class="row" id="exportRow">
+    <label>export map</label>
+    <span class="export-btns">
+      <button id="exportPngBtn" type="button" title="Save the map as a PNG image">PNG</button>
+      <button id="exportPdfBtn" type="button" title="Save the map as a PDF">PDF</button>
+    </span>
+  </div>
+  <div id="status">Loading JSON...</div>
+</div>
+
+<div id="topbar" role="toolbar" aria-label="Date, model and map selection">
+  <div class="tb-group" id="dateGroup">
+    <button id="datePrevBtn" class="tb-btn" type="button" title="Previous date" aria-label="Previous date">&minus;</button>
+    <input id="dateSelect" type="text" placeholder="Select date" aria-label="Forecast date" />
+    <button id="dateNextBtn" class="tb-btn" type="button" title="Next date" aria-label="Next date">+</button>
+  </div>
+  <div class="tb-group" id="leadGroup">
+    <button id="leadPrevBtn" class="tb-btn" type="button" title="Previous lead time" aria-label="Previous lead time">&#9664;</button>
+    <select id="leadSelect" aria-label="Lead hours"></select>
+    <button id="leadNextBtn" class="tb-btn" type="button" title="Next lead time" aria-label="Next lead time">&#9654;</button>
+  </div>
+  <div class="tb-group" id="modelButtons" role="group" aria-label="Model"></div>
+  <div class="tb-group" id="layerButtons" role="group" aria-label="Map type"></div>
+  <select id="modelSelect" hidden></select>
+  <select id="layerSelect" hidden></select>
+</div>
+
+<div id="map"></div>
+
+<script>
+  const Dom = {
+    statusEl: document.getElementById('status'),
+    dateSelect: document.getElementById('dateSelect'),
+    modelSelect: document.getElementById('modelSelect'),
+    layerSelect: document.getElementById('layerSelect'),
+    windRow: document.getElementById('windRow'),
+    windToggle: document.getElementById('windToggle'),
+    thresholdSelect: document.getElementById('thresholdSelect'),
+    thresholdRow: document.getElementById('thresholdRow'),
+    renderStyleSelect: document.getElementById('renderStyleSelect'),
+    leadSelect: document.getElementById('leadSelect'),
+    fileNameLabel: document.getElementById('fileNameLabel'),
+    fileLoadingSpinner: document.getElementById('fileLoadingSpinner'),
+    leadPrevBtn: document.getElementById('leadPrevBtn'),
+    leadNextBtn: document.getElementById('leadNextBtn'),
+    datePrevBtn: document.getElementById('datePrevBtn'),
+    dateNextBtn: document.getElementById('dateNextBtn'),
+    modelButtons: document.getElementById('modelButtons'),
+    layerButtons: document.getElementById('layerButtons')
+  };
+
+  const AppConfig = {
+    // Model buttons are always shown; a model without data reports it in the status line.
+    modelOptions: [...new Set(['mogreps', 'ifs', 'glosea', 'gpm', ...Object.keys((window.SALMON_MANIFEST || {}).models || {})])].map(m => ({
+      value: m,
+      label: ({ mogreps: 'MOGREPS', glosea: 'GloSea', ifs: 'IFS', aifs: 'AIFS', gpm: 'GPM' })[m] || m.toUpperCase()
+    })),
+    // GPM is an observation: it has a mean map only.
+    meanOnlyModels: ['gpm'],
+    layerOptions: [
+      { value: 'probability', label: 'Probability' },
+      { value: 'ensmean', label: 'Mean' }
+    ]
+  };
+
+  const DISPLAY_GRID_STEP = 0.5;
+
+  const BUTTON_ICON_PATHS = {
+    tools: '<path d="M4 3v6m0 4v8M12 3v10m0 4v4M20 3v2m0 4v12"/><circle cx="4" cy="11" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="20" cy="7" r="2"/>',
+    zoomIn: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6 10h8M10 6v8"/>',
+    zoomOut: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6 10h8"/>',
+    reset: '<path d="m3 11 9-8 9 8M5 9v12h14V9M9 21v-8h6v8"/>',
+    pan: '<path d="M8 12V6a2 2 0 0 1 4 0v6-8a2 2 0 0 1 4 0v8-6a2 2 0 0 1 4 0v9c0 4-2 7-6 7h-1c-3 0-5-2-7-5l-3-4a2 2 0 0 1 3-3l2 2Z"/>',
+    select: '<path d="m5 3 14 9-7 1-3 7-4-17Z"/>',
+    tooltip: '<path d="M21 14a3 3 0 0 1-3 3H9l-6 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3Z"/><path d="M12 10v4M12 6v1"/>',
+    png: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/>',
+    pdf: '<path d="M14 2H5v20h14V7l-5-5Zm0 0v6h5M8 12h8M8 16h6"/>'
+  };
+
+  function setButtonIcon(button, icon) {
+    button.classList.add('icon-button');
+    button.innerHTML = `<svg class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${BUTTON_ICON_PATHS[icon]}</svg>`;
+  }
+
+  const State = {
+    dataStore: null,
+    products: [],
+    layerMode: 'probability',
+    windEnabled: false,
+    windData: null,
+    renderStyle: 'contours',
+    datePicker: null,
+    contourLayer: null,
+    windLayer: null,
+    legendControl: null,
+    legendCollapsed: false,
+    hoverValuePopup: null,
+    lastHoverLatLng: null,
+    pinnedTooltipLatLng: null,
+    suppressPinnedClearOnHide: false,
+    panEnabled: true,
+    selectEnabled: true,
+    tooltipEnabled: true,
+    hasFitBounds: false,
+    lead: null,
+    threshold: null,
+    legendInfo: null
+  };
+
+  function updateWidgetToggle(button, collapsed, label) {
+    if (!button.classList.contains('menu-toggle')) {
+      button.textContent = collapsed ? '+' : '−';
+    }
+    button.title = `${collapsed ? 'Show' : 'Hide'} ${label}`;
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-expanded', String(!collapsed));
+  }
+
+  (function () {
+    const panel = document.getElementById('panel');
+    const btn = document.getElementById('panelToggle');
+    const toggle = () => {
+      const hidden = panel.classList.toggle('collapsed');
+      updateWidgetToggle(btn, hidden, 'menu (H)');
+    };
+    btn.addEventListener('click', toggle);
+    updateWidgetToggle(btn, false, 'menu (H)');
+    document.addEventListener('keydown', (e) => {
+      const t = e.target.tagName;
+      if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey
+          && t !== 'INPUT' && t !== 'SELECT' && t !== 'TEXTAREA') toggle();
+    });
+  })();
+
+  const map = L.map('map', { zoomControl: false });
+  const TROPICS_BOUNDS = [[-30, 30], [30, 180]];
+  map.fitBounds(TROPICS_BOUNDS);
+  const windPane = map.createPane('windPane');
+  windPane.style.zIndex = '450';
+  windPane.style.pointerEvents = 'none';
+  // Pcolormesh image sits above the (opaque) basemap polygons, below the wind arrows.
+  const meshPane = map.createPane('meshPane');
+  meshPane.style.zIndex = '420';
+  meshPane.style.pointerEvents = 'none';
+  if (window.SALMON_BASEMAP) {
+    L.geoJSON(window.SALMON_BASEMAP, {
+      style: { color: '#475569', weight: 0.8, fillColor: '#f8fafc', fillOpacity: 1 },
+      interactive: false
+    }).addTo(map);
+  }
+
+  const Ui = {
+    uniqSorted(arr) {
+      return [...new Set(arr)].sort((a, b) => a - b);
+    },
+    populateSelect(selectEl, values, formatter = v => String(v)) {
+      selectEl.innerHTML = '';
+      values.forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = formatter(v);
+        selectEl.appendChild(opt);
+      });
+    },
+    setFileLoading(isLoading) {
+      Dom.fileLoadingSpinner.classList.toggle('active', Boolean(isLoading));
+      Dom.fileNameLabel.classList.toggle('is-loading', Boolean(isLoading));
+    },
+    clearMenus() {
+      Dom.thresholdSelect.innerHTML = '';
+      // Keep showing the chosen lead while a model has no data for it.
+      this.populateSelect(Dom.leadSelect, State.lead == null ? [] : [State.lead], v => `${v} h`);
+      this.syncLeadNavButtons();
+    },
+    syncLeadNavButtons() {
+      const idx = Dom.leadSelect.selectedIndex;
+      const n = Dom.leadSelect.options.length;
+      Dom.leadPrevBtn.disabled = (n <= 1 || idx <= 0);
+      Dom.leadNextBtn.disabled = (n <= 1 || idx >= n - 1 || idx < 0);
+    }
+  };
+
+  const ModelUtils = {
+    normalize(modelValue) {
+      const key = String(modelValue || '').trim().toLowerCase();
+      return AppConfig.modelOptions.some(m => m.value === key) ? key : (AppConfig.modelOptions[0]?.value || 'other');
+    },
+    displayName(modelValue) {
+      const key = this.normalize(modelValue);
+      const found = AppConfig.modelOptions.find(m => m.value === key);
+      return found ? found.label : 'Other';
+    },
+    selectedValue() {
+      return this.normalize(Dom.modelSelect?.value);
+    },
+    populate(defaultModel = 'mogreps') {
+      Ui.populateSelect(Dom.modelSelect, AppConfig.modelOptions.map(m => m.value), v => this.displayName(v));
+      Dom.modelSelect.value = this.normalize(defaultModel);
+    }
+  };
+
+  // Data are plain <script> files (window.SALMON_DATA[key] = {...}) listed in
+  // manifest.js, because browsers block fetch() of local files on file://.
+  window.SALMON_DATA = window.SALMON_DATA || {};
+  const FileService = {
+    toISODate(d) {
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    },
+    selectedDateValue() {
+      if (State.datePicker && State.datePicker.selectedDates.length > 0) {
+        return State.datePicker.input.value;
+      }
+      return '';
+    },
+    entries(modelValue) {
+      const model = (window.SALMON_MANIFEST?.models || {})[modelValue] || {};
+      return model[State.layerMode] || {};
+    },
+    availableDates(modelValue) {
+      return Object.keys(this.entries(modelValue)).sort()
+        .map(d => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`);
+    },
+    // Dates of any model, so the date selection does not depend on the chosen model.
+    allDates() {
+      const all = new Set();
+      Object.keys(window.SALMON_MANIFEST?.models || {}).forEach(m => this.availableDates(m).forEach(d => all.add(d)));
+      return [...all].sort();
+    },
+    resolveFileNameForModelDate(modelValue, dateValue) {
+      return this.entries(modelValue)[(dateValue || '').replaceAll('-', '')] || null;
+    },
+    resolveWindFileName(modelValue, dateValue) {
+      const date = (dateValue || '').replaceAll('-', '');
+      return window.SALMON_MANIFEST?.wind?.[modelValue]?.[date] || null;
+    },
+    loadData(fileName) {
+      const key = fileName.replace(/^data\//, '').replace(/\.js$/, '');
+      if (window.SALMON_DATA[key]) return Promise.resolve(window.SALMON_DATA[key]);
+      return new Promise((resolve, reject) => {
+        const el = document.createElement('script');
+        el.src = fileName;
+        el.onload = () => {
+          el.remove();
+          window.SALMON_DATA[key] ? resolve(window.SALMON_DATA[key]) : reject(new Error(`${fileName} defines no data`));
+        };
+        el.onerror = () => { el.remove(); reject(new Error(`Cannot load ${fileName}`)); };
+        document.head.appendChild(el);
+      });
+    }
+  };
+
+  const GridUtils = {
+    minMax(values) {
+      let min = Infinity;
+      let max = -Infinity;
+      for (const value of values) {
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+      }
+      return { min, max };
+    },
+    createDisplayAxis(values, step) {
+      if (values.length < 2) return values;
+      const { min, max } = this.minMax(values);
+      const first = Math.ceil(min / step - 1e-9) * step;
+      const last = Math.floor(max / step + 1e-9) * step;
+      const count = Math.floor((last - first) / step + 1e-9) + 1;
+      if (count < 2) return values;
+      const axis = Array.from({ length: count }, (_, i) => Number((first + i * step).toFixed(6)));
+      return values[values.length - 1] >= values[0] ? axis : axis.reverse();
+    },
+    createDisplayGrid(longitude, latitude, step) {
+      return {
+        longitude: this.createDisplayAxis(longitude, step),
+        latitude: this.createDisplayAxis(latitude, step)
+      };
+    },
+    resampleFlat(flat, longitude, latitude, displayGrid) {
+      const nx = longitude.length;
+      const ny = latitude.length;
+      if (!Array.isArray(flat) || flat.length !== nx * ny) {
+        throw new Error(`grid data length mismatch: got ${flat?.length ?? 0}, expected ${nx * ny}`);
+      }
+      if (nx < 2 || ny < 2) return flat;
+
+      const axisSamples = (source, target) => target.map(value => {
+        const indices = this.findBoundingIndices(source, value);
+        if (!indices) return null;
+        const [i0, i1] = indices;
+        const a = Number(source[i0]);
+        const b = Number(source[i1]);
+        return { i0, i1, fraction: b === a ? 0 : (value - a) / (b - a) };
+      });
+      const xSamples = axisSamples(longitude, displayGrid.longitude);
+      const ySamples = axisSamples(latitude, displayGrid.latitude);
+      const result = new Array(displayGrid.longitude.length * displayGrid.latitude.length);
+
+      for (let y = 0; y < ySamples.length; y++) {
+        const ys = ySamples[y];
+        for (let x = 0; x < xSamples.length; x++) {
+          const xs = xSamples[x];
+          const outIndex = y * xSamples.length + x;
+          if (!xs || !ys) {
+            result[outIndex] = null;
+            continue;
+          }
+          const valueAt = (ix, iy) => {
+            const value = flat[iy * nx + ix];
+            return value == null ? NaN : Number(value);
+          };
+          const v00 = valueAt(xs.i0, ys.i0);
+          const v10 = valueAt(xs.i1, ys.i0);
+          const v01 = valueAt(xs.i0, ys.i1);
+          const v11 = valueAt(xs.i1, ys.i1);
+          if (![v00, v10, v01, v11].every(Number.isFinite)) {
+            result[outIndex] = null;
+            continue;
+          }
+          const tx = xs.fraction;
+          const ty = ys.fraction;
+          result[outIndex] =
+            (1 - tx) * (1 - ty) * v00 +
+            tx * (1 - ty) * v10 +
+            (1 - tx) * ty * v01 +
+            tx * ty * v11;
+        }
+      }
+      return result;
+    },
+    getProbabilityFlat(product) {
+      if (Array.isArray(product?.probability_flat)) return product.probability_flat;
+      if (Array.isArray(product?.prob_flat)) return product.prob_flat;
+      if (Array.isArray(product?.probability)) return product.probability;
+      return [];
+    },
+    normalizeToPercent(values) {
+      const nums = values.map(Number);
+      const { max: maxVal } = this.minMax(nums);
+      if (maxVal <= 1.00001) {
+        for (let i = 0; i < nums.length; i++) nums[i] *= 100;
+      }
+      return nums;
+    },
+    PROB_LEVELS: [10, 20, 30, 40, 50, 60, 70, 80, 90],
+    PRECIP_LEVELS: [2, 5, 10, 15, 20, 25, 30, 40],
+    colorFor(level) {
+      if (level < 10) return '#fff5f0';
+      if (level < 20) return '#fee0d2';
+      if (level < 30) return '#fcbba1';
+      if (level < 40) return '#fc9272';
+      if (level < 50) return '#fb6a4a';
+      if (level < 60) return '#ef3b2c';
+      if (level < 70) return '#cb181d';
+      if (level < 80) return '#a50f15';
+      return '#67000d';
+    },
+    colorForPrecip(value) {
+      if (value <  2)  return '#f7fcf0';
+      if (value <  5)  return '#e0f3db';
+      if (value < 10)  return '#ccebc5';
+      if (value < 15)  return '#a8ddb5';
+      if (value < 20)  return '#7bccc4';
+      if (value < 25)  return '#4eb3d3';
+      if (value < 30)  return '#2b8cbe';
+      if (value < 40)  return '#0868ac';
+      return '#084081';
+    },
+    interp1d(arr, x) {
+      const n = arr.length;
+      if (x <= 0) return arr[0];
+      if (x >= n - 1) return arr[n - 1];
+      const i = Math.floor(x);
+      const f = x - i;
+      return arr[i] * (1 - f) + arr[i + 1] * f;
+    },
+    findBoundingIndices(arr, value) {
+      const n = arr.length;
+      if (n < 2) return null;
+
+      const ascending = arr[n - 1] >= arr[0];
+      if (ascending) {
+        if (value < arr[0] || value > arr[n - 1]) return null;
+      } else {
+        if (value > arr[0] || value < arr[n - 1]) return null;
+      }
+
+      for (let i = 0; i < n - 1; i++) {
+        const a = arr[i];
+        const b = arr[i + 1];
+        const inside = ascending ? (value >= a && value <= b) : (value <= a && value >= b);
+        if (inside) return [i, i + 1];
+      }
+      return null;
+    },
+    bilinearValueFromFlat(flat, longitude, latitude, lon, lat) {
+      const nx = longitude.length;
+      const ny = latitude.length;
+      if (!nx || !ny || flat.length !== nx * ny) return null;
+
+      const ix = this.findBoundingIndices(longitude, lon);
+      const iy = this.findBoundingIndices(latitude, lat);
+      if (!ix || !iy) return null;
+
+      const [x0, x1] = ix;
+      const [y0, y1] = iy;
+
+      const lon0 = Number(longitude[x0]);
+      const lon1 = Number(longitude[x1]);
+      const lat0 = Number(latitude[y0]);
+      const lat1 = Number(latitude[y1]);
+
+      const tx = lon1 === lon0 ? 0 : (lon - lon0) / (lon1 - lon0);
+      const ty = lat1 === lat0 ? 0 : (lat - lat0) / (lat1 - lat0);
+
+      const idx = (x, y) => y * nx + x;
+      const v00 = Number(flat[idx(x0, y0)]);
+      const v10 = Number(flat[idx(x1, y0)]);
+      const v01 = Number(flat[idx(x0, y1)]);
+      const v11 = Number(flat[idx(x1, y1)]);
+
+      if (![v00, v10, v01, v11].every(Number.isFinite)) return null;
+
+      return (
+        (1 - tx) * (1 - ty) * v00 +
+        tx * (1 - ty) * v10 +
+        (1 - tx) * ty * v01 +
+        tx * ty * v11
+      );
+    }
+  };
+
+  function getSelectedProduct() {
+    const l = Number(Dom.leadSelect.value);
+    if (State.layerMode === 'ensmean') {
+      return State.products.find(p => Number(p.lead_hours) === l);
+    }
+    const t = Number(Dom.thresholdSelect.value);
+    return State.products.find(p => Number(p.threshold_mm_day) === t && Number(p.lead_hours) === l);
+  }
+
+  const TooltipService = {
+    formatCompactDate(value) {
+      const s = String(value || '').trim();
+      if (/^\d{8}$/.test(s)) {
+        return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+      }
+      return s || 'N/A';
+    },
+    formatAxisDate(value) {
+      const date = this.formatCompactDate(value);
+      const match = date.match(/^\d{4}-(\d{2})-(\d{2})$/);
+      if (!match) return date;
+      const month = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][Number(match[1]) - 1];
+      return month ? `${match[2]} ${month}` : date;
+    },
+    renderLeadTickLabel(lead, validTo, x, leadY, dateY) {
+      const date = this.escapeHtml(this.formatAxisDate(validTo));
+      return `<text x="${x.toFixed(1)}" y="${leadY}" text-anchor="middle" font-size="9" fill="#475569">${lead}h</text>` +
+        `<text x="${x.toFixed(1)}" y="${dateY}" text-anchor="middle" font-size="8" fill="#64748b">${date}</text>`;
+    },
+    escapeHtml(value) {
+      return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    },
+    getSelectedVariableName(product) {
+      return product?.variable_name || product?.variable || State.dataStore?.variable || 'Probability';
+    },
+    getLeadSeriesAtLocation(latlng, thresholdValue) {
+      if (!State.dataStore || !Array.isArray(State.products)) return [];
+
+      const longitude = Array.isArray(State.dataStore.longitude) ? State.dataStore.longitude : [];
+      const latitude = Array.isArray(State.dataStore.latitude) ? State.dataStore.latitude : [];
+      if (!longitude.length || !latitude.length) return [];
+
+      return State.products
+        .filter(p => Number(p?.threshold_mm_day) === Number(thresholdValue))
+        .map(p => {
+          const raw = GridUtils.getProbabilityFlat(p);
+          const percent = GridUtils.normalizeToPercent(raw);
+          const v = GridUtils.bilinearValueFromFlat(percent, longitude, latitude, latlng.lng, latlng.lat);
+          return {
+            lead: Number(p?.lead_hours),
+            validTo: this.formatCompactDate(p?.valid_to),
+            value: Number.isFinite(v) ? v : null
+          };
+        })
+        .filter(d => Number.isFinite(d.lead))
+        .sort((a, b) => a.lead - b.lead);
+    },
+    renderLeadSeriesSvg(series) {
+      const points = series.filter(d => Number.isFinite(d.value));
+      if (points.length < 2) {
+        return '<div style="margin-top:6px;font-size:11px;color:#64748b;">Lead-time series unavailable at this location.</div>';
+      }
+
+      const w = 240;
+      const h = 126;
+      const m = { top: 8, right: 10, bottom: 34, left: 28 };
+      const innerW = w - m.left - m.right;
+      const innerH = h - m.top - m.bottom;
+
+      const minLead = Math.min(...points.map(p => p.lead));
+      const maxLead = Math.max(...points.map(p => p.lead));
+      const leadSpan = Math.max(1, maxLead - minLead);
+
+      const x = lead => m.left + ((lead - minLead) / leadSpan) * innerW;
+      const y = value => m.top + (1 - (Math.max(0, Math.min(100, value)) / 100)) * innerH;
+
+      const tickStart = Math.ceil(minLead / 24) * 24;
+      const xTicks = [];
+      for (let t = tickStart; t <= maxLead; t += 24) xTicks.push(t);
+
+      const xTickLines = xTicks
+        .map(t => `<line x1="${x(t).toFixed(1)}" y1="${m.top}" x2="${x(t).toFixed(1)}" y2="${m.top + innerH}" stroke="#e2e8f0" />`)
+        .join('');
+
+      const validByLead = new Map(series.map(p => [p.lead, p.validTo]));
+      const xTickLabels = xTicks
+        .map(t => this.renderLeadTickLabel(t, validByLead.get(t), x(t), h - 17, h - 4))
+        .join('');
+
+      const polyline = points.map(p => `${x(p.lead).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+      const circles = points
+        .map(p => `<circle cx="${x(p.lead).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="2.4" fill="#1d4ed8" />`)
+        .join('');
+
+      return (
+        `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Probability by lead time and valid date">` +
+        `<rect x="${m.left}" y="${m.top}" width="${innerW}" height="${innerH}" fill="#f8fafc" stroke="#cbd5e1" />` +
+        xTickLines +
+        `<line x1="${m.left}" y1="${y(0).toFixed(1)}" x2="${m.left + innerW}" y2="${y(0).toFixed(1)}" stroke="#e2e8f0" />` +
+        `<line x1="${m.left}" y1="${y(50).toFixed(1)}" x2="${m.left + innerW}" y2="${y(50).toFixed(1)}" stroke="#e2e8f0" />` +
+        `<line x1="${m.left}" y1="${y(100).toFixed(1)}" x2="${m.left + innerW}" y2="${y(100).toFixed(1)}" stroke="#e2e8f0" />` +
+        `<polyline points="${polyline}" fill="none" stroke="#1d4ed8" stroke-width="1.8" />` +
+        circles +
+        `<text x="4" y="${(y(100) + 4).toFixed(1)}" font-size="9" fill="#475569">100</text>` +
+        `<text x="8" y="${(y(50) + 4).toFixed(1)}" font-size="9" fill="#475569">50</text>` +
+        `<text x="12" y="${(y(0) + 4).toFixed(1)}" font-size="9" fill="#475569">0</text>` +
+        xTickLabels +
+        `</svg>`
+      );
+    },
+    getAllThresholdSeries(latlng) {
+      const longitude = Array.isArray(State.dataStore?.longitude) ? State.dataStore.longitude : [];
+      const latitude = Array.isArray(State.dataStore?.latitude) ? State.dataStore.latitude : [];
+      const result = {};
+      if (!longitude.length || !latitude.length) return result;
+      for (const thr of [10, 20, 30]) {
+        result[thr] = (State.products || [])
+          .filter(p => Number(p?.threshold_mm_day) === thr)
+          .map(p => {
+            const raw = GridUtils.getProbabilityFlat(p);
+            const pct = GridUtils.normalizeToPercent(raw);
+            const v = GridUtils.bilinearValueFromFlat(pct, longitude, latitude, latlng.lng, latlng.lat);
+            return {
+              lead: Number(p?.lead_hours),
+              validTo: this.formatCompactDate(p?.valid_to),
+              value: Number.isFinite(v) ? v : null
+            };
+          })
+          .filter(d => Number.isFinite(d.lead))
+          .sort((a, b) => a.lead - b.lead);
+      }
+      return result;
+    },
+    renderMultiThresholdSvg(seriesByThreshold) {
+      const COLORS = { 10: '#2563eb', 20: '#d97706', 30: '#dc2626' };
+      const LABELS = { 10: '\u226510 mm/d', 20: '\u226520 mm/d', 30: '\u226530 mm/d' };
+      const thresholds = [10, 20, 30];
+
+      let allLeads = [];
+      let hasData = false;
+      for (const thr of thresholds) {
+        const pts = (seriesByThreshold[thr] || []).filter(d => Number.isFinite(d.value));
+        if (pts.length >= 2) hasData = true;
+        allLeads.push(...pts.map(p => p.lead));
+      }
+      if (!hasData) return '<div style="margin-top:6px;font-size:11px;color:#64748b;">Lead-time series unavailable at this location.</div>';
+
+      const w = 260, chartH = 136, legendH = 20;
+      const totalH = chartH + legendH;
+      const m = { top: 8, right: 10, bottom: 34, left: 28 };
+      const innerW = w - m.left - m.right;
+      const innerH = chartH - m.top - m.bottom;
+      const minLead = Math.min(...allLeads), maxLead = Math.max(...allLeads);
+      const leadSpan = Math.max(1, maxLead - minLead);
+
+      const x = l => m.left + ((l - minLead) / leadSpan) * innerW;
+      const y = v => m.top + (1 - Math.max(0, Math.min(100, v)) / 100) * innerH;
+
+      const tickStart = Math.ceil(minLead / 24) * 24;
+      const xTicks = [];
+      for (let t = tickStart; t <= maxLead; t += 24) xTicks.push(t);
+
+      const gridLines =
+        xTicks.map(t =>
+          `<line x1="${x(t).toFixed(1)}" y1="${m.top}" x2="${x(t).toFixed(1)}" y2="${m.top + innerH}" stroke="#e2e8f0"/>`
+        ).join('') +
+        [0, 50, 100].map(v =>
+          `<line x1="${m.left}" y1="${y(v).toFixed(1)}" x2="${m.left + innerW}" y2="${y(v).toFixed(1)}" stroke="#e2e8f0"/>`
+        ).join('');
+
+      const validByLead = new Map();
+      for (const thr of thresholds) {
+        for (const point of seriesByThreshold[thr] || []) {
+          if (!validByLead.has(point.lead)) validByLead.set(point.lead, point.validTo);
+        }
+      }
+      const xLabels = xTicks
+        .map(t => this.renderLeadTickLabel(t, validByLead.get(t), x(t), chartH - 18, chartH - 4))
+        .join('');
+
+      let lines = '';
+      for (const thr of thresholds) {
+        const pts = (seriesByThreshold[thr] || []).filter(d => Number.isFinite(d.value));
+        if (pts.length < 2) continue;
+        const color = COLORS[thr];
+        lines +=
+          `<polyline points="${pts.map(p => `${x(p.lead).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="1.8"/>` +
+          pts.map(p => `<circle cx="${x(p.lead).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="2" fill="${color}"/>`).join('');
+      }
+
+      const yLabels =
+        `<text x="4" y="${(y(100) + 4).toFixed(1)}" font-size="9" fill="#475569">100</text>` +
+        `<text x="8" y="${(y(50) + 4).toFixed(1)}" font-size="9" fill="#475569">50</text>` +
+        `<text x="12" y="${(y(0) + 4).toFixed(1)}" font-size="9" fill="#475569">0</text>`;
+
+      let legendItems = '';
+      let lx = m.left;
+      for (const thr of thresholds) {
+        const pts = (seriesByThreshold[thr] || []).filter(d => Number.isFinite(d.value));
+        if (!pts.length) continue;
+        legendItems +=
+          `<line x1="${lx}" y1="${chartH + 10}" x2="${lx + 12}" y2="${chartH + 10}" stroke="${COLORS[thr]}" stroke-width="2"/>` +
+          `<text x="${lx + 15}" y="${chartH + 14}" font-size="9" fill="#374151">${LABELS[thr]}</text>`;
+        lx += 74;
+      }
+
+      return (
+        `<svg width="${w}" height="${totalH}" viewBox="0 0 ${w} ${totalH}" role="img" aria-label="Probability by lead time and valid date">` +
+        `<rect x="${m.left}" y="${m.top}" width="${innerW}" height="${innerH}" fill="#f8fafc" stroke="#cbd5e1"/>` +
+        gridLines + lines + yLabels + xLabels + legendItems +
+        `</svg>`
+      );
+    },
+    renderLeadSeriesSection(latlng, variableLabel, thresholdValue) {
+      const seriesByThreshold = this.getAllThresholdSeries(latlng);
+      return (
+        `<div style="margin-top:7px;padding-top:6px;border-top:1px solid #dbe2ea;">` +
+        `<div style="font-size:11px;font-weight:600;color:#1e3a8a;margin-bottom:4px;">Lead-time profile (10 / 20 / 30 mm/day; valid date below lead)</div>` +
+        this.renderMultiThresholdSvg(seriesByThreshold) +
+        `</div>`
+      );
+    },
+    getEnsMeanSeriesAtLocation(latlng) {
+      const longitude = Array.isArray(State.dataStore?.longitude) ? State.dataStore.longitude : [];
+      const latitude = Array.isArray(State.dataStore?.latitude) ? State.dataStore.latitude : [];
+      if (!longitude.length || !latitude.length) return [];
+      return (State.products || [])
+        .filter(p => Array.isArray(p?.precip_mean_flat))
+        .map(p => {
+          const v = GridUtils.bilinearValueFromFlat(p.precip_mean_flat, longitude, latitude, latlng.lng, latlng.lat);
+          return {
+            lead: Number(p.lead_hours),
+            validTo: this.formatCompactDate(p?.valid_to),
+            value: Number.isFinite(v) ? v : null
+          };
+        })
+        .filter(d => Number.isFinite(d.lead))
+        .sort((a, b) => a.lead - b.lead);
+    },
+    renderEnsMeanLeadSeriesSvg(series) {
+      const points = series.filter(d => Number.isFinite(d.value));
+      if (points.length < 2) {
+        return '<div style="margin-top:6px;font-size:11px;color:#64748b;">Lead-time series unavailable at this location.</div>';
+      }
+      const w = 240, h = 136;
+      const m = { top: 8, right: 10, bottom: 34, left: 34 };
+      const innerW = w - m.left - m.right;
+      const innerH = h - m.top - m.bottom;
+      const minLead = Math.min(...points.map(p => p.lead));
+      const maxLead = Math.max(...points.map(p => p.lead));
+      const leadSpan = Math.max(1, maxLead - minLead);
+      const maxVal = Math.max(...points.map(p => p.value), 10);
+      const xc = l => m.left + ((l - minLead) / leadSpan) * innerW;
+      const yc = v => m.top + (1 - Math.max(0, v) / maxVal) * innerH;
+      const tickStart = Math.ceil(minLead / 24) * 24;
+      const xTicks = [];
+      for (let t = tickStart; t <= maxLead; t += 24) xTicks.push(t);
+      const gridLines =
+        xTicks.map(t => `<line x1="${xc(t).toFixed(1)}" y1="${m.top}" x2="${xc(t).toFixed(1)}" y2="${m.top + innerH}" stroke="#e2e8f0"/>`).join('') +
+        [0, maxVal / 2, maxVal].map(v => `<line x1="${m.left}" y1="${yc(v).toFixed(1)}" x2="${m.left + innerW}" y2="${yc(v).toFixed(1)}" stroke="#e2e8f0"/>`).join('');
+      const polyline = points.map(p => `${xc(p.lead).toFixed(1)},${yc(p.value).toFixed(1)}`).join(' ');
+      const circles = points.map(p => `<circle cx="${xc(p.lead).toFixed(1)}" cy="${yc(p.value).toFixed(1)}" r="2.4" fill="#0891b2"/>`).join('');
+      const validByLead = new Map(series.map(p => [p.lead, p.validTo]));
+      const xLabels = xTicks
+        .map(t => this.renderLeadTickLabel(t, validByLead.get(t), xc(t), h - 18, h - 4))
+        .join('');
+      const yLabels =
+        `<text x="1" y="${(yc(maxVal) + 4).toFixed(1)}" font-size="9" fill="#475569">${maxVal.toFixed(0)}</text>` +
+        `<text x="1" y="${(yc(maxVal / 2) + 4).toFixed(1)}" font-size="9" fill="#475569">${(maxVal / 2).toFixed(0)}</text>` +
+        `<text x="1" y="${(yc(0) + 4).toFixed(1)}" font-size="9" fill="#475569">0</text>`;
+      return (
+        `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Ensemble mean precipitation by lead time and valid date">` +
+        `<rect x="${m.left}" y="${m.top}" width="${innerW}" height="${innerH}" fill="#f8fafc" stroke="#cbd5e1"/>` +
+        gridLines +
+        `<polyline points="${polyline}" fill="none" stroke="#0891b2" stroke-width="1.8"/>` +
+        circles + yLabels + xLabels +
+        `</svg>`
+      );
+    },
+    renderEnsMeanLeadSeriesSection(latlng) {
+      return (
+        `<div style="margin-top:7px;padding-top:6px;border-top:1px solid #dbe2ea;">` +
+        `<div style="font-size:11px;font-weight:600;color:#1e3a8a;margin-bottom:4px;">Lead-time profile (ensemble mean precip, mm/day; valid date below lead)</div>` +
+        this.renderEnsMeanLeadSeriesSvg(this.getEnsMeanSeriesAtLocation(latlng)) +
+        `</div>`
+      );
+    },
+    buildEnsMeanHtml(latlng, options = {}) {
+      const p = getSelectedProduct();
+      if (!p || !State.dataStore) return null;
+      const longitude = Array.isArray(State.dataStore.longitude) ? State.dataStore.longitude : [];
+      const latitude = Array.isArray(State.dataStore.latitude) ? State.dataStore.latitude : [];
+      if (!longitude.length || !latitude.length || !Array.isArray(p.precip_mean_flat)) return null;
+      const value = GridUtils.bilinearValueFromFlat(p.precip_mean_flat, longitude, latitude, latlng.lng, latlng.lat);
+      const forecastDate = this.formatCompactDate(State.dataStore?.forecast_start);
+      const leadTime = Number.isFinite(Number(p?.lead_hours)) ? `${Number(p.lead_hours)} h` : 'N/A';
+      const validDate = this.formatCompactDate(p?.valid_to);
+      const csProb = p.cs_prob_percent != null ? `${p.cs_prob_percent}%` : 'N/A';
+      const cesProb = p.ces_prob_percent != null ? `${p.ces_prob_percent}%` : 'N/A';
+      const leadSeriesHtml = options.includeLeadSeries ? this.renderEnsMeanLeadSeriesSection(latlng) : '';
+      if (value == null || !Number.isFinite(value)) {
+        return (
+          `<strong>Ensemble Mean</strong><br>` +
+          `Forecast date: ${forecastDate}<br>` +
+          `Lead time: ${leadTime} | Valid: ${validDate}<br>` +
+          `CS: ${csProb} | CES: ${cesProb}<br>` +
+          `Lat: ${latlng.lat.toFixed(3)} | Lon: ${latlng.lng.toFixed(3)}<br>` +
+          `Outside model grid` + leadSeriesHtml
+        );
+      }
+      return (
+        `<strong>Ensemble Mean</strong><br>` +
+        `Precip: <b>${value.toFixed(1)} mm/day</b><br>` +
+        `Forecast date: ${forecastDate}<br>` +
+        `Lead time: ${leadTime} | Valid: ${validDate}<br>` +
+        `CS: ${csProb} | CES: ${cesProb}<br>` +
+        `Lat: ${latlng.lat.toFixed(3)} | Lon: ${latlng.lng.toFixed(3)}` +
+        leadSeriesHtml
+      );
+    },
+    buildHtml(latlng, options = {}) {
+      if (State.layerMode === 'ensmean') return this.buildEnsMeanHtml(latlng, options);
+      const includeLeadSeries = Boolean(options.includeLeadSeries);
+      const p = getSelectedProduct();
+      if (!p || !State.dataStore) return null;
+
+      const longitude = Array.isArray(State.dataStore.longitude) ? State.dataStore.longitude : [];
+      const latitude = Array.isArray(State.dataStore.latitude) ? State.dataStore.latitude : [];
+      const rawProb = GridUtils.getProbabilityFlat(p);
+      if (!longitude.length || !latitude.length || !rawProb.length) return null;
+
+      const percent = GridUtils.normalizeToPercent(rawProb);
+      const value = GridUtils.bilinearValueFromFlat(percent, longitude, latitude, latlng.lng, latlng.lat);
+      const variableName = this.getSelectedVariableName(p);
+      const thresholdText = Number.isFinite(Number(p?.threshold_mm_day)) ? `${Number(p.threshold_mm_day)} mm/day` : 'N/A';
+      const variableExceedingThreshold = `${variableName} >= ${thresholdText}`;
+      const forecastDate = this.formatCompactDate(State.dataStore?.forecast_start);
+      const leadTime = Number.isFinite(Number(p?.lead_hours)) ? `${Number(p.lead_hours)} h` : 'N/A';
+      const validDate = this.formatCompactDate(p?.valid_to);
+      const leadSeriesHtml = includeLeadSeries
+        ? this.renderLeadSeriesSection(latlng, variableExceedingThreshold, p?.threshold_mm_day)
+        : '';
+
+      if (value == null || !Number.isFinite(value)) {
+        return (
+          `<strong>No contour value</strong><br>` +
+          `Variable: ${variableExceedingThreshold}<br>` +
+          `Forecast date: ${forecastDate}<br>` +
+          `Lead time: ${leadTime}<br>` +
+          `Valid date: ${validDate}<br>` +
+          `Lat: ${latlng.lat.toFixed(3)}<br>` +
+          `Lon: ${latlng.lng.toFixed(3)}<br>` +
+          `Outside model grid` +
+          leadSeriesHtml
+        );
+      }
+
+      return (
+        `<strong>Contour value</strong><br>` +
+        `Variable: ${variableExceedingThreshold}<br>` +
+        `Forecast date: ${forecastDate}<br>` +
+        `Lead time: ${leadTime}<br>` +
+        `Valid date: ${validDate}<br>` +
+        `Lat: ${latlng.lat.toFixed(3)}<br>` +
+        `Lon: ${latlng.lng.toFixed(3)}<br>` +
+        `${variableExceedingThreshold}: ${value.toFixed(2)}%` +
+        leadSeriesHtml
+      );
+    },
+    hide() {
+      if (!State.hoverValuePopup) return;
+      State.suppressPinnedClearOnHide = true;
+      map.removeLayer(State.hoverValuePopup);
+      State.suppressPinnedClearOnHide = false;
+      State.hoverValuePopup = null;
+    },
+    createOrUpdatePopup(latlng, html, isPinned) {
+      if (!State.hoverValuePopup) {
+        State.hoverValuePopup = L.popup({
+          autoPan: Boolean(isPinned && State.panEnabled),
+          closeButton: Boolean(isPinned),
+          offset: [12, -8]
+        });
+        State.hoverValuePopup.on('remove', () => {
+          if (State.suppressPinnedClearOnHide) return;
+          State.pinnedTooltipLatLng = null;
+        });
+      }
+
+      const content = document.createElement('div');
+      content.innerHTML = html;
+      const plot = content.querySelector('svg');
+      if (isPinned && plot) {
+        const actions = document.createElement('div');
+        actions.className = 'plot-save';
+        for (const kind of ['png', 'pdf']) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.title = `Save ${kind.toUpperCase()}`;
+          button.setAttribute('aria-label', button.title);
+          setButtonIcon(button, kind);
+          button.addEventListener('click', () => Exporter.runPlot(kind, plot, latlng));
+          actions.appendChild(button);
+        }
+        content.appendChild(actions);
+      }
+      L.DomEvent.disableClickPropagation(content);
+      State.hoverValuePopup
+        .setLatLng(latlng)
+        .setContent(content)
+        .openOn(map);
+    },
+    showHover(latlng) {
+      if (!State.tooltipEnabled || State.pinnedTooltipLatLng) return;
+      State.lastHoverLatLng = latlng;
+      const html = this.buildHtml(latlng);
+      if (!html) {
+        this.hide();
+        return;
+      }
+      this.createOrUpdatePopup(latlng, html, false);
+    },
+    pin(latlng) {
+      if (!State.selectEnabled) return;
+      const html = this.buildHtml(latlng, { includeLeadSeries: true });
+      if (!html) {
+        this.hide();
+        return;
+      }
+      State.pinnedTooltipLatLng = latlng;
+      State.lastHoverLatLng = latlng;
+      this.hide();
+      this.createOrUpdatePopup(latlng, html, true);
+    },
+    refreshForCurrentSelection() {
+      if (!State.pinnedTooltipLatLng && !State.tooltipEnabled) return;
+      const target = State.pinnedTooltipLatLng || State.lastHoverLatLng;
+      if (!target) return;
+
+      const html = this.buildHtml(target, { includeLeadSeries: Boolean(State.pinnedTooltipLatLng) });
+      if (!html) {
+        this.hide();
+        return;
+      }
+
+      this.hide();
+      this.createOrUpdatePopup(target, html, Boolean(State.pinnedTooltipLatLng));
+    }
+  };
+
+  const ContourService = {
+    /* ---- vector wind layer ---- */
+    clearWind() {
+      if (State.windLayer) {
+        map.removeLayer(State.windLayer);
+        State.windLayer = null;
+      }
+    },
+    async updateWindLayer() {
+      const requestId = ++windLoadRequest;
+      if (!State.windEnabled || State.layerMode !== 'ensmean' || !State.dataStore) {
+        this.clearWind();
+        return;
+      }
+      const product = getSelectedProduct();
+      const longitude = State.dataStore.longitude;
+      const latitude = State.dataStore.latitude;
+      if (!product || !Array.isArray(longitude) || !Array.isArray(latitude)) {
+        this.clearWind();
+        return;
+      }
+
+      let windProduct = product;
+      if (!Array.isArray(windProduct.u850_mean_flat) || !windProduct.u850_mean_flat.length ||
+          !Array.isArray(windProduct.v850_mean_flat) || !windProduct.v850_mean_flat.length) {
+        const model = ModelUtils.selectedValue();
+        const dateValue = FileService.selectedDateValue();
+        const fileName = FileService.resolveWindFileName(model, dateValue);
+        if (!fileName) {
+          this.clearWind();
+          Dom.statusEl.textContent = 'Wind vectors are not available for this ensemble-mean data.';
+          return;
+        }
+
+        let windData = State.windData;
+        if (!windData) {
+          this.clearWind();
+          try {
+            windData = await FileService.loadData(fileName);
+          } catch (err) {
+            if (requestId !== windLoadRequest) return;
+            this.clearWind();
+            Dom.statusEl.textContent = `Failed to load wind vectors from ${fileName}: ${err.message}`;
+            console.error(err);
+            return;
+          }
+        }
+        if (requestId !== windLoadRequest || !State.windEnabled) return;
+
+        State.windData = windData;
+        windProduct = (windData.products || []).find(
+          item => Number(item?.lead_hours) === Number(product.lead_hours)
+        );
+      }
+
+      const windLongitude = Array.isArray(State.windData?.longitude)
+        ? State.windData.longitude
+        : (Array.isArray(State.dataStore.wind_longitude) ? State.dataStore.wind_longitude : longitude);
+      const windLatitude = Array.isArray(State.windData?.latitude)
+        ? State.windData.latitude
+        : (Array.isArray(State.dataStore.wind_latitude) ? State.dataStore.wind_latitude : latitude);
+      if (!Array.isArray(windProduct?.u850_mean_flat) || !windProduct.u850_mean_flat.length ||
+          !Array.isArray(windProduct?.v850_mean_flat) || !windProduct.v850_mean_flat.length) {
+        this.clearWind();
+        Dom.statusEl.textContent = 'Wind vectors are not available for this ensemble-mean data.';
+        return;
+      }
+      if (requestId !== windLoadRequest || !State.windEnabled) return;
+      try {
+        this.renderWindArrows(windProduct, windLongitude, windLatitude);
+      } catch (err) {
+        this.clearWind();
+        Dom.statusEl.textContent = `Wind render error: ${err.message}`;
+        console.error(err);
+      }
+    },
+    renderWindArrows(p, longitude, latitude) {
+      this.clearWind();
+      const rawU = Array.isArray(p.u850_mean_flat) ? p.u850_mean_flat : [];
+      const rawV = Array.isArray(p.v850_mean_flat) ? p.v850_mean_flat : [];
+      if (!rawU.length || !rawV.length) return;
+
+      const displayGrid = GridUtils.createDisplayGrid(longitude, latitude, DISPLAY_GRID_STEP);
+      const uFlat = GridUtils.resampleFlat(rawU, longitude, latitude, displayGrid);
+      const vFlat = GridUtils.resampleFlat(rawV, longitude, latitude, displayGrid);
+      const nx = displayGrid.longitude.length;
+      const ny = displayGrid.latitude.length;
+
+      // Store the display grid — _redraw picks the skip based on current zoom.
+      const grid = {
+        nx,
+        ny,
+        longitude: displayGrid.longitude,
+        latitude: displayGrid.latitude,
+        uFlat,
+        vFlat
+      };
+
+      // Smooth speed → colour  (dark-navy → cyan → amber → red)
+      function speedColor(spd) {
+        const t = Math.min(spd / 12, 1);
+        const stops = [
+          [0,    [30,  58, 138]],
+          [0.33, [56, 189, 248]],
+          [0.66, [245, 158,  11]],
+          [1.0,  [220,  38,  38]]
+        ];
+        let lo = stops[0], hi = stops[stops.length - 1];
+        for (let i = 0; i < stops.length - 1; i++) {
+          if (t >= stops[i][0] && t <= stops[i + 1][0]) { lo = stops[i]; hi = stops[i + 1]; break; }
+        }
+        const f = lo[0] === hi[0] ? 0 : (t - lo[0]) / (hi[0] - lo[0]);
+        return `rgb(${Math.round(lo[1][0]+f*(hi[1][0]-lo[1][0]))},${Math.round(lo[1][1]+f*(hi[1][1]-lo[1][1]))},${Math.round(lo[1][2]+f*(hi[1][2]-lo[1][2]))})`;
+      }
+
+      function drawArrow(ctx, x, y, angle, len) {
+        const shaftW  = Math.max(0.65, len * 0.035);
+        const headLen = len * 0.17;
+        const headW   = len * 0.075;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(-len * 0.45,  shaftW * 0.4);
+        ctx.lineTo( len * 0.50 - headLen,  shaftW * 0.5);
+        ctx.lineTo( len * 0.50 - headLen, -shaftW * 0.5);
+        ctx.lineTo(-len * 0.45, -shaftW * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo( len * 0.50,  0);
+        ctx.lineTo( len * 0.50 - headLen,  headW);
+        ctx.lineTo( len * 0.50 - headLen, -headW);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      const WindLayer = L.Layer.extend({
+        onAdd(map) {
+          this._map = map;
+          this._canvas = document.createElement('canvas');
+          this._canvas.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;';
+          map.getPane('windPane').appendChild(this._canvas);
+          map.on('moveend zoomend resize', this._redraw, this);
+          this._redraw();
+        },
+        onRemove(map) {
+          map.off('moveend zoomend resize', this._redraw, this);
+          this._canvas.remove();
+        },
+        _redraw() {
+          const size   = this._map.getSize();
+          const origin = this._map.containerPointToLayerPoint([0, 0]);
+          const canvas = this._canvas;
+          canvas.width  = size.x;
+          canvas.height = size.y;
+          L.DomUtil.setPosition(canvas, origin);
+
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          // Sample more densely along longitude while adapting to zoom.
+          const baseZoom = 4;
+          const zoom     = this._map.getZoom();
+          const zoomScale = Math.pow(2, zoom - baseZoom);
+          const skipY = Math.max(1, Math.round(5 / zoomScale));
+          const skipX = Math.max(1, Math.round(3 / zoomScale));
+
+          for (let iy = 0; iy < grid.ny; iy += skipY) {
+            for (let ix = 0; ix < grid.nx; ix += skipX) {
+              const idx = iy * grid.nx + ix;
+              const u = grid.uFlat[idx], v = grid.vFlat[idx];
+              if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+              const speed = Math.sqrt(u * u + v * v);
+              if (speed < 0.5) continue;
+
+              const pt  = this._map.latLngToContainerPoint([grid.latitude[iy], grid.longitude[ix]]);
+              const len = Math.max(18, Math.min(44, speed * 3.8));
+
+              ctx.globalAlpha = 0.55;
+              ctx.fillStyle   = speedColor(speed);
+              ctx.shadowColor = 'rgba(15,23,42,0.2)';
+              ctx.shadowBlur  = 1;
+              ctx.shadowOffsetX = 0.4;
+              ctx.shadowOffsetY = 0.4;
+
+              drawArrow(ctx, pt.x, pt.y, Math.atan2(-v, u), len);
+            }
+          }
+        }
+      });
+
+      State.windLayer = new WindLayer().addTo(map);
+    },
+    renderPcolormesh(longitude, latitude, flatValues, colorFn, legendTitle, levelList) {
+      const nx = longitude.length;
+      const ny = latitude.length;
+
+      // Build an ImageData buffer — one pixel per grid cell.
+      const canvas = document.createElement('canvas');
+      canvas.width  = nx;
+      canvas.height = ny;
+      const ctx  = canvas.getContext('2d');
+      const imgd = ctx.createImageData(nx, ny);
+      const buf  = imgd.data; // Uint8ClampedArray [R,G,B,A, R,G,B,A, ...]
+
+      // Parse a CSS rgb/hex color into [r,g,b].
+      const _tmp = document.createElement('canvas');
+      _tmp.width = _tmp.height = 1;
+      const _tc  = _tmp.getContext('2d');
+      function hexToRgb(cssColor) {
+        _tc.clearRect(0,0,1,1);
+        _tc.fillStyle = cssColor;
+        _tc.fillRect(0,0,1,1);
+        const d = _tc.getImageData(0,0,1,1).data;
+        return [d[0], d[1], d[2]];
+      }
+
+      // Build row-major ImageData.  The grid latitude may be S→N; canvas is top→bottom.
+      const latAscending = ny > 1 && latitude[1] > latitude[0];
+      for (let iy = 0; iy < ny; iy++) {
+        const canvasRow = latAscending ? (ny - 1 - iy) : iy;
+        for (let ix = 0; ix < nx; ix++) {
+          const val = flatValues[iy * nx + ix];
+          const pos = (canvasRow * nx + ix) * 4;
+          if (!Number.isFinite(val) || val < levelList[0]) {
+            buf[pos + 3] = 0;
+            continue;
+          }
+          const [r, g, b] = hexToRgb(colorFn(val));
+          buf[pos]     = r;
+          buf[pos + 1] = g;
+          buf[pos + 2] = b;
+          buf[pos + 3] = 178; // ~70 % opacity
+        }
+      }
+      ctx.putImageData(imgd, 0, 0);
+
+      const { min: minLat, max: maxLat } = GridUtils.minMax(latitude);
+      const { min: minLon, max: maxLon } = GridUtils.minMax(longitude);
+      const bounds = [[minLat, minLon], [maxLat, maxLon]];
+
+      State.contourLayer = L.imageOverlay(canvas.toDataURL(), bounds, {
+        opacity: 0.85,
+        interactive: false,
+        pane: 'meshPane'
+      }).addTo(map);
+
+      // Colorbar legend: sample representative levels from the data range.
+      this.renderLegend(levelList, colorFn, legendTitle);
+    },
+    buildFeatureCollection(longitude, latitude, valuesPercent, levelList) {
+      const nx = longitude.length;
+      const ny = latitude.length;
+      const expected = nx * ny;
+
+      if (valuesPercent.length !== expected) {
+        throw new Error(`probability length mismatch: got ${valuesPercent.length}, expected ${expected}`);
+      }
+
+      const levels = [...levelList];
+
+      const contours = d3.contours().size([nx, ny]).thresholds(levels)(valuesPercent);
+
+      return {
+        type: 'FeatureCollection',
+        levels,
+        features: contours.map(c => ({
+          type: 'Feature',
+          properties: { level: c.value },
+          geometry: {
+            type: 'MultiPolygon',
+            coordinates: c.coordinates.map(poly =>
+              poly.map(ring =>
+                ring.map(([x, y]) => [GridUtils.interp1d(longitude, x), GridUtils.interp1d(latitude, y)])
+              )
+            )
+          }
+        }))
+      };
+    },
+    clearLegend() {
+      State.legendInfo = null;
+      if (State.legendControl) {
+        map.removeControl(State.legendControl);
+        State.legendControl = null;
+      }
+    },
+    renderLegend(levels, colorFn, title = 'Probability (%)') {
+      this.clearLegend();
+      State.legendInfo = { levels: [...levels].sort((a, b) => a - b), colorFn, title };
+
+      State.legendControl = L.control({ position: 'topright' });
+      State.legendControl.onAdd = function() {
+        const div = L.DomUtil.create('div', `legend${State.legendCollapsed ? ' collapsed' : ''}`);
+        const toggle = L.DomUtil.create('button', 'widget-toggle legend-toggle', div);
+        toggle.type = 'button';
+        updateWidgetToggle(toggle, State.legendCollapsed, 'color bar');
+        L.DomEvent.on(toggle, 'click', (event) => {
+          L.DomEvent.stop(event);
+          State.legendCollapsed = div.classList.toggle('collapsed');
+          updateWidgetToggle(toggle, State.legendCollapsed, 'color bar');
+        });
+
+        const content = L.DomUtil.create('div', 'legend-content', div);
+        const sorted = [...levels].sort((a, b) => a - b);
+
+        content.innerHTML = `<div class="title">${title}</div>`;
+        sorted.forEach(lv => {
+          content.innerHTML += `
+            <div class="item">
+              <span class="swatch" style="background:${colorFn(lv)};"></span>
+              <span>&ge; ${Number(lv).toFixed(1)}</span>
+            </div>`;
+        });
+        return div;
+      };
+
+      State.legendControl.addTo(map);
+    },
+    clearContours() {
+      if (State.contourLayer) {
+        map.removeLayer(State.contourLayer);
+        State.contourLayer = null;
+      }
+      this.clearWind();
+      TooltipService.hide();
+      this.clearLegend();
+    },
+    renderForSelectedProduct() {
+      this.clearContours();
+      const p = getSelectedProduct();
+      if (!p || !State.dataStore) return;
+
+      const longitude = Array.isArray(State.dataStore.longitude) ? State.dataStore.longitude : [];
+      const latitude = Array.isArray(State.dataStore.latitude) ? State.dataStore.latitude : [];
+      if (!longitude.length || !latitude.length) return;
+
+      let flatValues, colorFn, legendTitle, levelList;
+      if (State.layerMode === 'ensmean') {
+        flatValues = Array.isArray(p.precip_mean_flat) ? p.precip_mean_flat : [];
+        colorFn = v => GridUtils.colorForPrecip(v);
+        legendTitle = 'Precip. (mm/day)';
+        levelList = GridUtils.PRECIP_LEVELS;
+      } else {
+        flatValues = GridUtils.normalizeToPercent(GridUtils.getProbabilityFlat(p));
+        colorFn = v => GridUtils.colorFor(v);
+        legendTitle = 'Probability (%)';
+        levelList = GridUtils.PROB_LEVELS;
+      }
+      if (!flatValues.length) return;
+
+      const displayGrid = GridUtils.createDisplayGrid(longitude, latitude, DISPLAY_GRID_STEP);
+      const displayValues = GridUtils.resampleFlat(flatValues, longitude, latitude, displayGrid);
+      if (State.renderStyle === 'pcolormesh') {
+        this.renderPcolormesh(displayGrid.longitude, displayGrid.latitude, displayValues, colorFn, legendTitle, levelList);
+      } else {
+        const fc = this.buildFeatureCollection(displayGrid.longitude, displayGrid.latitude, displayValues, levelList);
+        State.contourLayer = L.geoJSON(fc, {
+          style: feature => ({
+            stroke: false,
+            fillColor: colorFn(feature.properties.level),
+            fillOpacity: 0.52
+          })
+        }).addTo(map);
+        this.renderLegend(fc.levels, colorFn, legendTitle);
+      }
+
+      this.updateWindLayer();
+
+      if (!State.hasFitBounds) {
+        const b = State.contourLayer.getBounds();
+        if (b.isValid()) {
+          map.fitBounds(b.pad(0.05));
+          State.hasFitBounds = true;
+        }
+      }
+    }
+  };
+
+  function updateStatusFromSelection() {
+    const p = getSelectedProduct();
+    if (!p || !State.dataStore) {
+      Dom.statusEl.textContent = 'No matching record for selected lead.';
+      ContourService.clearContours();
+      return;
+    }
+
+    const nLon = Array.isArray(State.dataStore.longitude) ? State.dataStore.longitude.length : 0;
+    const nLat = Array.isArray(State.dataStore.latitude) ? State.dataStore.latitude.length : 0;
+
+    if (State.layerMode === 'ensmean') {
+      const flat = Array.isArray(p.precip_mean_flat) ? p.precip_mean_flat : [];
+      Dom.statusEl.textContent =
+`Model: ${State.dataStore.model ?? 'N/A'}
+Forecast start: ${State.dataStore.forecast_start ?? 'N/A'}
+lead_hours: ${p.lead_hours ?? 'N/A'}
+valid_to: ${p.valid_to ?? 'N/A'}
+cs_prob_percent: ${p.cs_prob_percent ?? 'N/A'}
+ces_prob_percent: ${p.ces_prob_percent ?? 'N/A'}
+grid: lon=${nLon}, lat=${nLat}, precip_mean_flat=${flat.length}`;
+    } else {
+      const prob = GridUtils.getProbabilityFlat(p);
+      Dom.statusEl.textContent =
+`Model: ${State.dataStore.model ?? 'N/A'}
+Forecast start: ${State.dataStore.forecast_start ?? 'N/A'}
+threshold_mm_day: ${p.threshold_mm_day ?? 'N/A'}
+lead_hours: ${p.lead_hours ?? 'N/A'}
+valid_to: ${p.valid_to ?? 'N/A'}
+cs_prob_percent: ${p.cs_prob_percent ?? 'N/A'}
+ces_prob_percent: ${p.ces_prob_percent ?? 'N/A'}
+grid: lon=${nLon}, lat=${nLat}, probability_flat=${prob.length}`;
+    }
+
+    try {
+      ContourService.renderForSelectedProduct();
+      TooltipService.refreshForCurrentSelection();
+    } catch (err) {
+      ContourService.clearContours();
+      Dom.statusEl.textContent += `\nContour render error: ${err.message}`;
+      console.error(err);
+    }
+  }
+
+  let dataLoadRequest = 0;
+  let windLoadRequest = 0;
+
+  async function loadForSelectedDate() {
+    const requestId = ++dataLoadRequest;
+    windLoadRequest++;
+    const dateValue = FileService.selectedDateValue();
+    const model = ModelUtils.selectedValue();
+    State.dataStore = null;
+    State.windData = null;
+    State.products = [];
+    State.pinnedTooltipLatLng = null;
+    State.lastHoverLatLng = null;
+    Ui.clearMenus();
+    ContourService.clearContours();
+
+    if (!dateValue) {
+      Dom.fileNameLabel.textContent = '-';
+      Ui.setFileLoading(false);
+      Dom.statusEl.textContent = FileService.availableDates(model).length ? 'Select a date first.' : `Data not available for ${ModelUtils.displayName(model)}.`;
+      Toolbar.syncDateButtons();
+      return;
+    }
+
+    Ui.setFileLoading(true);
+    Dom.fileNameLabel.textContent = 'Resolving file...';
+
+    const fileName = FileService.resolveFileNameForModelDate(model, dateValue);
+    if (!fileName) {
+      Dom.fileNameLabel.textContent = '-';
+      Ui.setFileLoading(false);
+      Dom.statusEl.textContent = `Data not available for ${ModelUtils.displayName(model)} on ${dateValue}.`;
+      return;
+    }
+
+    Dom.fileNameLabel.textContent = fileName;
+    Dom.statusEl.textContent = `Loading ${fileName}...`;
+
+    try {
+      const dataStore = await FileService.loadData(fileName);
+      if (requestId !== dataLoadRequest) return;
+      State.dataStore = dataStore;
+      if (State.layerMode === 'ensmean') {
+        State.products = (State.dataStore.products || []).filter(
+          p => Number.isFinite(Number(p?.lead_hours))
+        );
+        Dom.thresholdRow.style.display = 'none';
+      } else {
+        State.products = (State.dataStore.products || []).filter(
+          p => Number.isFinite(Number(p?.threshold_mm_day)) && Number.isFinite(Number(p?.lead_hours))
+        );
+        Dom.thresholdRow.style.display = '';
+      }
+
+      if (!State.products.length) {
+        Dom.statusEl.textContent = `Data not available for ${ModelUtils.displayName(model)} on ${dateValue}.`;
+        return;
+      }
+
+      // Retain selections when supported; otherwise choose an available product.
+      const leads = Ui.uniqSorted(State.products.map(p => Number(p.lead_hours)));
+      Ui.populateSelect(Dom.leadSelect, leads, v => `${v} h`);
+
+      if (State.layerMode === 'probability') {
+        const thresholds = Ui.uniqSorted(State.products.map(p => Number(p.threshold_mm_day)));
+        Ui.populateSelect(Dom.thresholdSelect, thresholds, v => `${v}`);
+        if (thresholds.includes(State.threshold)) Dom.thresholdSelect.value = String(State.threshold);
+      }
+
+      const wantedLead = State.lead == null ? 24 : State.lead;
+      const defaultLeadIdx = leads.indexOf(wantedLead);
+      const fallbackLeadIdx = leads.indexOf(24);
+      Dom.leadSelect.selectedIndex = defaultLeadIdx >= 0 ? defaultLeadIdx : Math.max(0, fallbackLeadIdx);
+      State.lead = Number(Dom.leadSelect.value);
+      if (State.layerMode === 'probability') State.threshold = Number(Dom.thresholdSelect.value);
+      Ui.syncLeadNavButtons();
+      updateStatusFromSelection();
+    } catch (err) {
+      if (requestId !== dataLoadRequest) return;
+      console.error(err);
+      Dom.statusEl.textContent = `Failed to load ${fileName}: ${err.message}`;
+    } finally {
+      if (requestId === dataLoadRequest) Ui.setFileLoading(false);
+      Toolbar.syncDateButtons();
+    }
+  }
+
+  function syncDatePicker(preferDate) {
+    const available = FileService.allDates();
+    if (!State.datePicker) {
+      State.datePicker = flatpickr(Dom.dateSelect, {
+        dateFormat: 'Y-m-d',
+        enable: available,
+        onChange: async () => { await loadForSelectedDate(); }
+      });
+    }
+    const current = preferDate || FileService.selectedDateValue();
+    const enabledDates = current && !available.includes(current) ? [...available, current] : available;
+    State.datePicker.set('enable', enabledDates);
+    const target = current || available[available.length - 1];
+    if (target) State.datePicker.setDate(target, false);
+    else State.datePicker.clear();
+    return loadForSelectedDate();
+  }
+
+  async function initDatePicker() {
+    await syncDatePicker();
+  }
+
+  function stepLead(delta) {
+    const n = Dom.leadSelect.options.length;
+    if (!n) return;
+    const idx = Dom.leadSelect.selectedIndex < 0 ? 0 : Dom.leadSelect.selectedIndex;
+    const next = Math.max(0, Math.min(n - 1, idx + delta));
+    if (next !== idx) {
+      Dom.leadSelect.selectedIndex = next;
+      State.lead = Number(Dom.leadSelect.value);
+      updateStatusFromSelection();
+    }
+    Ui.syncLeadNavButtons();
+  }
+
+  const Exporter = {
+    scale: 2,
+    loadImage(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('image render failed'));
+        img.src = src;
+      });
+    },
+    roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    },
+    titleLines() {
+      const model = ModelUtils.displayName(ModelUtils.selectedValue());
+      const date = FileService.selectedDateValue() || 'no date';
+      const lead = State.lead == null ? '' : `  |  T+${State.lead} h`;
+      const p = State.dataStore ? getSelectedProduct() : null;
+      if (!p) return [`${model}  |  ${date}${lead}`, 'No data for this selection'];
+      const kind = State.layerMode === 'ensmean'
+        ? 'Ensemble-mean precipitation (mm/day)'
+        : `Probability of precipitation \u2265 ${p.threshold_mm_day} mm/day`;
+      const valid = p.valid_to ? `  |  valid to ${TooltipService.formatCompactDate(p.valid_to)}` : '';
+      return [`${model}  |  ${kind}`, `Start ${date}${lead}${valid}`];
+    },
+    async render() {
+      const size = map.getSize();
+      const k = this.scale;
+      const canvas = document.createElement('canvas');
+      canvas.width = size.x * k;
+      canvas.height = size.y * k;
+      const ctx = canvas.getContext('2d');
+      ctx.scale(k, k);
+      ctx.fillStyle = '#dbeafe';
+      ctx.fillRect(0, 0, size.x, size.y);
+
+      const origin = map.getContainer().getBoundingClientRect();
+      const place = el => {
+        const r = el.getBoundingClientRect();
+        return [r.left - origin.left, r.top - origin.top, r.width, r.height];
+      };
+      for (const el of map.getPane('overlayPane').children) {
+        if (el.tagName.toLowerCase() === 'svg') {
+          const xml = new XMLSerializer().serializeToString(el);
+          const img = await this.loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml));
+          ctx.drawImage(img, ...place(el));
+        } else if (el.tagName === 'IMG') {
+          ctx.drawImage(el, ...place(el));
+        }
+      }
+      map.getPane('meshPane').querySelectorAll('img').forEach(im => {
+        ctx.globalAlpha = Number(im.style.opacity || 1);
+        ctx.drawImage(im, ...place(im));
+        ctx.globalAlpha = 1;
+      });
+      map.getPane('windPane').querySelectorAll('canvas').forEach(c => ctx.drawImage(c, ...place(c)));
+
+      const lines = this.titleLines();
+      ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
+      const w1 = ctx.measureText(lines[0]).width;
+      ctx.font = '12px "Segoe UI", Arial, sans-serif';
+      const w2 = ctx.measureText(lines[1]).width;
+      const bw = Math.max(w1, w2) + 24;
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      this.roundRect(ctx, 12, 12, bw, 48, 8);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '700 14px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(lines[0], 24, 32);
+      ctx.font = '12px "Segoe UI", Arial, sans-serif';
+      ctx.fillStyle = '#334155';
+      ctx.fillText(lines[1], 24, 50);
+
+      const lg = State.legendInfo;
+      if (lg) {
+        const rowH = 18;
+        const lw = 130;
+        const lh = 34 + lg.levels.length * rowH;
+        const x0 = size.x - lw - 12;
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        this.roundRect(ctx, x0, 12, lw, lh, 8);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '700 12px "Segoe UI", Arial, sans-serif';
+        ctx.fillText(lg.title, x0 + 12, 32);
+        ctx.font = '12px "Segoe UI", Arial, sans-serif';
+        lg.levels.forEach((lv, i) => {
+          const y = 42 + i * rowH;
+          ctx.fillStyle = lg.colorFn(lv);
+          ctx.fillRect(x0 + 12, y, 14, 14);
+          ctx.strokeStyle = 'rgba(15,23,42,0.3)';
+          ctx.strokeRect(x0 + 12, y, 14, 14);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(`\u2265 ${Number(lv).toFixed(1)}`, x0 + 34, y + 12);
+        });
+      }
+      return canvas;
+    },
+    fileBase() {
+      const model = ModelUtils.selectedValue();
+      const layer = State.layerMode === 'ensmean' ? 'mean' : `prob${State.threshold ?? ''}`;
+      const date = (FileService.selectedDateValue() || 'nodate').replaceAll('-', '');
+      return `salmon_${model}_${layer}_${date}_T${State.lead ?? 'x'}h`;
+    },
+    save(blob, name) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    },
+    // Minimal single-page PDF holding the map as a JPEG.
+    pdfFromJpeg(jpeg, wPx, hPx) {
+      const enc = new TextEncoder();
+      const wPt = wPx / this.scale;
+      const hPt = hPx / this.scale;
+      const parts = [];
+      const offsets = [];
+      let length = 0;
+      const push = chunk => {
+        const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk;
+        parts.push(bytes);
+        length += bytes.length;
+      };
+      const obj = (n, body) => { offsets[n] = length; push(`${n} 0 obj\n${body}\nendobj\n`); };
+      push('%PDF-1.4\n');
+      obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+      obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+      obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+      offsets[4] = length;
+      push(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${wPx} /Height ${hPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`);
+      push(jpeg);
+      push('\nendstream\nendobj\n');
+      const content = `q ${wPt} 0 0 ${hPt} 0 0 cm /Im0 Do Q`;
+      obj(5, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+      const xref = length;
+      let table = 'xref\n0 6\n0000000000 65535 f \n';
+      for (let i = 1; i <= 5; i++) table += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      push(table + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+      return new Blob(parts, { type: 'application/pdf' });
+    },
+    async saveCanvas(canvas, kind, name) {
+      const mime = kind === 'png' ? 'image/png' : 'image/jpeg';
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, 0.92));
+      if (!blob) throw new Error('Unable to encode image');
+      if (kind === 'png') {
+        this.save(blob, name + '.png');
+      } else {
+        const jpeg = new Uint8Array(await blob.arrayBuffer());
+        this.save(this.pdfFromJpeg(jpeg, canvas.width, canvas.height), name + '.pdf');
+      }
+    },
+    async runPlot(kind, plot, latlng) {
+      try {
+        const name = `${this.fileBase()}_point_${latlng.lat.toFixed(3)}_${latlng.lng.toFixed(3)}`;
+        const lines = [
+          `${ModelUtils.displayName(ModelUtils.selectedValue())} | ${State.layerMode === 'ensmean' ? 'Mean precipitation (mm/day)' : 'Precipitation probability (%)'}`,
+          `Start ${FileService.selectedDateValue()} | Lat ${latlng.lat.toFixed(3)} | Lon ${latlng.lng.toFixed(3)}`,
+          'Lead-time profile (valid dates below lead hours)'
+        ];
+        const width = Math.max(440, plot.viewBox.baseVal.width + 24);
+        const height = plot.viewBox.baseVal.height + 90;
+        const xml = new XMLSerializer().serializeToString(plot);
+        const image = await this.loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml));
+        const canvas = document.createElement('canvas');
+        canvas.width = width * this.scale;
+        canvas.height = height * this.scale;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(this.scale, this.scale);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '12px sans-serif';
+        lines.forEach((line, i) => ctx.fillText(line, 12, 20 + i * 19));
+        ctx.drawImage(image, 12, 78);
+        await this.saveCanvas(canvas, kind, name);
+      } catch (err) {
+        console.error(err);
+        Dom.statusEl.textContent = `Plot export failed: ${err.message}`;
+      }
+    },
+    async run(kind) {
+      const previous = Dom.statusEl.textContent;
+      try {
+        const canvas = await this.render();
+        await this.saveCanvas(canvas, kind, this.fileBase());
+      } catch (err) {
+        console.error(err);
+        Dom.statusEl.textContent = `Export failed: ${err.message}`;
+        setTimeout(() => { Dom.statusEl.textContent = previous; }, 4000);
+      }
+    }
+  };
+
+  const MapTools = {
+    init() {
+      const control = L.control({ position: 'bottomleft' });
+      control.onAdd = () => {
+        const bar = L.DomUtil.create('div', 'map-tools');
+        bar.setAttribute('role', 'toolbar');
+        bar.setAttribute('aria-label', 'Map interaction tools');
+        L.DomEvent.disableClickPropagation(bar);
+        L.DomEvent.disableScrollPropagation(bar);
+        const addButton = (parent, icon, label, action) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          setButtonIcon(button, icon);
+          button.title = label;
+          button.setAttribute('aria-label', label);
+          L.DomEvent.on(button, 'click', action);
+          parent.appendChild(button);
+          return button;
+        };
+        const toggle = addButton(bar, 'tools', 'Hide map tools', () => {
+          const collapsed = bar.classList.toggle('collapsed');
+          toggle.setAttribute('aria-expanded', String(!collapsed));
+          toggle.setAttribute('aria-label', collapsed ? 'Show map tools' : 'Hide map tools');
+          toggle.title = toggle.getAttribute('aria-label');
+        });
+        toggle.setAttribute('aria-expanded', 'true');
+        const actions = L.DomUtil.create('div', 'map-tool-actions', bar);
+        const zoomIn = addButton(actions, 'zoomIn', 'Zoom in', () => map.zoomIn());
+        const zoomOut = addButton(actions, 'zoomOut', 'Zoom out', () => map.zoomOut());
+        const syncZoom = () => {
+          zoomIn.disabled = map.getZoom() >= map.getMaxZoom();
+          zoomOut.disabled = map.getZoom() <= map.getMinZoom();
+        };
+        map.on('zoomend zoomlevelschange', syncZoom);
+        syncZoom();
+        addButton(actions, 'reset', 'Reset tropical view', () => {
+          State.hasFitBounds = true;
+          map.fitBounds(TROPICS_BOUNDS);
+        });
+        const addToggle = (icon, label, key, apply) => {
+          const button = addButton(actions, icon, label, () => {
+            State[key] = !State[key];
+            button.setAttribute('aria-pressed', String(State[key]));
+            apply();
+          });
+          button.setAttribute('aria-pressed', String(State[key]));
+        };
+        addToggle('pan', 'Enable map panning', 'panEnabled', () => {
+          if (State.panEnabled) map.dragging.enable();
+          else map.dragging.disable();
+          if (State.hoverValuePopup) State.hoverValuePopup.options.autoPan = State.panEnabled && Boolean(State.pinnedTooltipLatLng);
+        });
+        addToggle('select', 'Enable point selection', 'selectEnabled', () => {
+          map.getContainer().classList.toggle('point-select', State.selectEnabled);
+          if (!State.selectEnabled) {
+            State.pinnedTooltipLatLng = null;
+            TooltipService.hide();
+          }
+        });
+        addToggle('tooltip', 'Enable hover tooltips', 'tooltipEnabled', () => {
+          if (!State.tooltipEnabled) {
+            State.lastHoverLatLng = null;
+            if (!State.pinnedTooltipLatLng) TooltipService.hide();
+          }
+        });
+        map.getContainer().classList.toggle('point-select', State.selectEnabled);
+        return bar;
+      };
+      control.addTo(map);
+    }
+  };
+
+  const Toolbar = {
+    availableDates() {
+      return FileService.allDates();
+    },
+    renderButtons() {
+      const build = (container, options, current, onPick) => {
+        container.innerHTML = '';
+        options.forEach(o => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'tb-btn' + (o.value === current ? ' active' : '');
+          b.textContent = o.label;
+          b.disabled = Boolean(o.disabled);
+          b.addEventListener('click', () => onPick(o.value));
+          container.appendChild(b);
+        });
+      };
+      const model = ModelUtils.selectedValue();
+      const meanOnly = AppConfig.meanOnlyModels.includes(model);
+      build(Dom.modelButtons, AppConfig.modelOptions, model, v => this.pickModel(v));
+      build(Dom.layerButtons,
+        AppConfig.layerOptions.map(l => ({ ...l, disabled: meanOnly && l.value !== 'ensmean' })),
+        State.layerMode, v => this.pickLayer(v));
+      this.syncDateButtons();
+    },
+    syncDateButtons() {
+      const dates = this.availableDates();
+      const idx = dates.indexOf(FileService.selectedDateValue());
+      Dom.datePrevBtn.disabled = idx <= 0 && !(idx < 0 && dates.length);
+      Dom.dateNextBtn.disabled = idx < 0 || idx >= dates.length - 1;
+    },
+    async pickModel(value) {
+      Dom.modelSelect.value = value;
+      this.applyLayer(State.preferredLayer);
+      await syncDatePicker();
+    },
+    async pickLayer(value) {
+      State.preferredLayer = value;
+      this.applyLayer(value);
+      await syncDatePicker();
+    },
+    applyLayer(preferred) {
+      const meanOnly = AppConfig.meanOnlyModels.includes(ModelUtils.selectedValue());
+      State.layerMode = meanOnly ? 'ensmean' : preferred;
+      Dom.layerSelect.value = State.layerMode;
+      // The wind choice is kept across model/map changes; it only draws on the mean map.
+      Dom.windRow.style.display = State.layerMode === 'ensmean' ? '' : 'none';
+      this.renderButtons();
+    },
+    async stepDate(delta) {
+      const dates = this.availableDates();
+      const idx = dates.indexOf(FileService.selectedDateValue());
+      const next = idx < 0 ? dates.length - 1 : idx + delta;
+      if (next < 0 || next >= dates.length) return;
+      State.datePicker.setDate(dates[next], false);
+      this.syncDateButtons();
+      await loadForSelectedDate();
+    }
+  };
+
+  function wireEvents() {
+    MapTools.init();
+    for (const kind of ['png', 'pdf']) {
+      const button = document.getElementById(kind === 'png' ? 'exportPngBtn' : 'exportPdfBtn');
+      button.setAttribute('aria-label', button.title);
+      setButtonIcon(button, kind);
+    }
+    document.getElementById('exportPngBtn').addEventListener('click', () => Exporter.run('png'));
+    document.getElementById('exportPdfBtn').addEventListener('click', () => Exporter.run('pdf'));
+    Dom.datePrevBtn.addEventListener('click', () => Toolbar.stepDate(-1));
+    Dom.dateNextBtn.addEventListener('click', () => Toolbar.stepDate(1));
+    Dom.thresholdSelect.addEventListener('change', () => {
+      State.threshold = Number(Dom.thresholdSelect.value);
+      updateStatusFromSelection();
+      Ui.syncLeadNavButtons();
+    });
+
+    Dom.leadSelect.addEventListener('change', () => {
+      State.lead = Number(Dom.leadSelect.value);
+      updateStatusFromSelection();
+      Ui.syncLeadNavButtons();
+    });
+
+    Dom.renderStyleSelect.addEventListener('change', () => {
+      State.renderStyle = Dom.renderStyleSelect.value;
+      updateStatusFromSelection();
+    });
+
+    Dom.windToggle.addEventListener('change', () => {
+      State.windEnabled = Dom.windToggle.checked;
+      ContourService.updateWindLayer();
+    });
+
+    Dom.leadPrevBtn.addEventListener('click', () => stepLead(-1));
+    Dom.leadNextBtn.addEventListener('click', () => stepLead(1));
+
+    map.on('mousemove', ev => {
+      TooltipService.showHover(ev.latlng);
+    });
+
+    map.on('click', ev => {
+      TooltipService.pin(ev.latlng);
+    });
+
+    map.on('mouseout', () => {
+      if (State.pinnedTooltipLatLng) return;
+      State.lastHoverLatLng = null;
+      TooltipService.hide();
+    });
+  }
+
+  async function initApp() {
+    ModelUtils.populate(window.SALMON_MANIFEST?.defaultModel || AppConfig.modelOptions[0]?.value);
+    Ui.populateSelect(Dom.layerSelect, AppConfig.layerOptions.map(l => l.value));
+    State.preferredLayer = 'probability';
+    State.renderStyle = Dom.renderStyleSelect.value;
+    wireEvents();
+    Toolbar.applyLayer(State.preferredLayer);
+    await initDatePicker();
+  }
+
+  initApp();
+</script>
+
+</body>
+</html>

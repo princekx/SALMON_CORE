@@ -221,6 +221,29 @@ class RetrieveEqWavesData(Task):
         return members, mem_labels
 
 
+class RetrieveIFSAnalysisData(Task):
+    """Retrieve the same 332 six-hourly history samples as the MOGREPS workflow."""
+
+    def run(self):
+        from salmon.utils.ifs_analysis import IFSAnalysis, combine_history
+
+        date = self.context.date
+        if date.hour not in (0, 6, 12, 18) or date.minute or date.second or date.microsecond:
+            raise ValueError('IFS EqWaves analysis requires a 00, 06, 12 or 18 UTC initialization')
+        history = IFSAnalysis(
+            load_global_config().get('ifs', {}),
+            download=self.config.get('download', True),
+        )
+        dates = [date - datetime.timedelta(hours=i * 6) for i in reversed(range(NTIMES_ANALYSIS))]
+        logger.info('Preparing %s six-hourly IFS analysis samples ending %s', NTIMES_ANALYSIS, date)
+        if self.config.get('parallel', True):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(self.config.get('max_workers', 4))) as pool:
+                combine_history(pool.map(history.eqwaves_step, dates), EQW_VARS, dates, history.processed, 'eqwaves')
+        else:
+            combine_history(map(history.eqwaves_step, dates), EQW_VARS, dates, history.processed, 'eqwaves')
+        logger.info('IFS EqWaves analysis history complete.')
+
+
 class ComputeEqWavesIndices(Task):
     """Compute Equatorial Wave indices using FFT projection workflow."""
 
@@ -234,6 +257,15 @@ class ComputeEqWavesIndices(Task):
 
         ref_grid = create_latlon_grid().intersection(latitude=(-24, 24))
         self._ensure_analysis_history(date, ref_grid)
+
+        self.ifs_fields = None
+        if self.config_values['model'] == 'ifs':
+            from .ifs_data import load_ifs_eqwaves_fields
+            bucket = self.config_values['model_bucket']
+            self.ifs_fields = load_ifs_eqwaves_fields(bucket, date, f'{date:%H}')
+            if not self.ifs_fields:
+                raise RuntimeError(f'No complete IFS members found in {bucket} for {date:%Y%m%d_%H}')
+            logger.info('Loaded %s IFS members from %s', len(self.ifs_fields), bucket)
 
         members, mem_labels = self._generate_members(date)
 
@@ -290,6 +322,10 @@ class ComputeEqWavesIndices(Task):
             analysis_cfg.get('processed', '/tmp/salmon_processed/analysis'),
             'eqwaves',
         )
+        if model == 'ifs':
+            from salmon.utils.ifs_analysis import analysis_paths
+            _, ifs_analysis_dir = analysis_paths(model_cfg)
+            analysis_processed_dir = os.path.join(ifs_analysis_dir, 'eqwaves')
         # Same layout DisplayEqWavesMaps reads: <processed>/eqwaves/<YYYYMMDD_HH>
         output_dir = os.path.join(
             model_cfg.get('processed', f'/tmp/salmon_processed/{model}'),
@@ -302,6 +338,7 @@ class ComputeEqWavesIndices(Task):
             'analysis_raw_dir': analysis_cfg.get('raw', '/tmp/salmon_raw/analysis'),
             'analysis_processed_dir': analysis_processed_dir,
             'model_raw_dir': model_cfg.get('raw', f'/tmp/salmon_raw/{model}'),
+            'model_bucket': model_cfg.get('bucket', model_cfg.get('raw')),
             'output_dir': output_dir,
         }
 
@@ -317,6 +354,18 @@ class ComputeEqWavesIndices(Task):
     def _ensure_analysis_history(self, date, ref_grid):
         date_label = date.strftime('%Y%m%d_%H')
         analysis_dates = self._analysis_dates(date)
+
+        if self.config_values['model'] == 'ifs':
+            for var in EQW_VARS:
+                path = self._analysis_file(var, date_label)
+                if not os.path.exists(path):
+                    raise FileNotFoundError(f'Missing IFS analysis history: {path}. Run RetrieveIFSAnalysisData first.')
+                cube = iris.load_cube(path)
+                times = cube.coord('time')
+                if (cube.shape[0] != NTIMES_ANALYSIS
+                        or not np.array_equal(times.points, times.units.date2num(analysis_dates))):
+                    raise ValueError(f'Incomplete or misdated IFS analysis history: {path}')
+            return
 
         for var in EQW_VARS:
             out_file = self._analysis_file(var, date_label)
@@ -363,8 +412,12 @@ class ComputeEqWavesIndices(Task):
         date_label = date.strftime('%Y%m%d_%H')
 
         out_dir = self.config_values['output_dir']
-        if os.path.exists(os.path.join(out_dir, f'precipitation_amount_combined_{date_label}Z_{mem_label}.nc')) and all([
-            os.path.exists(os.path.join(out_dir, f'vort_wave_{wn}_{date_label}Z_{mem_label}.nc'))
+        has_cache = os.path.exists
+        if self.ifs_fields is not None:
+            from salmon.utils.ifs_analysis import is_ifs_analysis_cache
+            has_cache = is_ifs_analysis_cache
+        if has_cache(os.path.join(out_dir, f'precipitation_amount_combined_{date_label}Z_{mem_label}.nc')) and all([
+            has_cache(os.path.join(out_dir, f'vort_wave_{wn}_{date_label}Z_{mem_label}.nc'))
             for wn in processor.wave_names
         ]):
             return
@@ -376,18 +429,26 @@ class ComputeEqWavesIndices(Task):
                 continue
 
             an_cube = iris.load_cube(an_file)
-            fc_raw_files = self._forecast_files_for_member(date, mem_label, fc_times)
-            existing_fc = [f for f in fc_raw_files if os.path.exists(f)]
-            if not existing_fc:
-                logger.warning('No forecast files for member %s', mem_label)
-                continue
+            if self.ifs_fields is not None:
+                # IFS fields are already 6 h amounts / instantaneous values on the reference grid
+                fc_cube = iris.cube.Cube(
+                    self.ifs_fields[mem_label][var],
+                    long_name=an_cube.long_name,
+                    units=an_cube.units,
+                )
+            else:
+                fc_raw_files = self._forecast_files_for_member(date, mem_label, fc_times)
+                existing_fc = [f for f in fc_raw_files if os.path.exists(f)]
+                if not existing_fc:
+                    logger.warning('No forecast files for member %s', mem_label)
+                    continue
 
-            fc_cube = self._read_forecasts(date, existing_fc, var, fc_times)
-            if var == 'precipitation_amount':
-                fc_cube.data[1:] -= fc_cube.data[:-1]
-                an_cube.data *= 3600.0
+                fc_cube = self._read_forecasts(date, existing_fc, var, fc_times)
+                if var == 'precipitation_amount':
+                    fc_cube.data[1:] -= fc_cube.data[:-1]
+                    an_cube.data *= 3600.0
 
-            fc_cube = fc_cube.regrid(ref_grid, iris.analysis.Linear())
+                fc_cube = fc_cube.regrid(ref_grid, iris.analysis.Linear())
 
             combined = self._concat_analysis_forecast(date, an_cube, fc_cube)
             realiz_coord = iris.coords.DimCoord([int(mem_label)], standard_name='realization', var_name='realization')
@@ -443,6 +504,9 @@ class ComputeEqWavesIndices(Task):
     def _write_waves(self, wave_cube, var_name, processor, date_label, mem_label):
         """Save one file per wave, tagged with the member so ensembles can merge."""
         wave_cube.rename(var_name)
+        if self.ifs_fields is not None:
+            from salmon.utils.ifs_analysis import SOURCE
+            wave_cube.attributes['analysis_source'] = SOURCE
         if wave_cube.coords('realization'):
             wave_cube.remove_coord('realization')
         wave_cube.add_aux_coord(iris.coords.DimCoord(
@@ -492,9 +556,16 @@ class ComputeEqWavesIndices(Task):
         for coord in an_cube.dim_coords[1:]:
             dims.append((coord, an_cube.coord_dims(coord)[0]))
 
-        return iris.cube.Cube(data, long_name=fc_cube.long_name, units=fc_cube.units, dim_coords_and_dims=dims)
+        return iris.cube.Cube(
+            data, long_name=fc_cube.long_name, units=fc_cube.units,
+            dim_coords_and_dims=dims,
+            attributes={key: an_cube.attributes[key] for key in ('analysis_source',) if key in an_cube.attributes},
+        )
 
     def _generate_members(self, date):
+        if getattr(self, 'ifs_fields', None):
+            labels = sorted(self.ifs_fields)
+            return labels, labels
         str_hr = date.strftime('%H')
         members_tuple = {
             '00': ['00'] + [f'{fc:02}' for fc in range(1, 18)],
@@ -869,10 +940,15 @@ class DisplayEqWavesMaps(Task):
         save(layout)
         logger.info('Plotted %s', html_file)
 
+    def _member_labels(self):
+        if self.config_values['model'] == 'ifs':
+            return [f'{m:03d}' for m in range(1, 51)]
+        return [f'{fc:03d}' for fc in range(0, 18)]
+
     def bokeh_plot_forecast_ensemble_probability_multiwave(self, date):
         """Generate all-wave ensemble-probability HTML maps for each lead time."""
         model = self.config_values['model']
-        mem_labels = [f'{fc:03d}' for fc in range(0, 18)]
+        mem_labels = self._member_labels()
 
         date_label = date.strftime('%Y%m%d_%H')
         outfile_dir = self.config_values[f'{model}_forecast_processed_dir']
@@ -1010,7 +1086,7 @@ class DisplayEqWavesMaps(Task):
     def bokeh_plot_forecast_ensemble_probability(self, date):
         """Generate single-wave ensemble-probability HTML maps (legacy pathway)."""
         model = self.config_values['model']
-        mem_labels = [f'{fc:03d}' for fc in range(0, 18)]
+        mem_labels = self._member_labels()
 
         date_label = date.strftime('%Y%m%d_%H')
         outfile_dir = self.config_values[f'{model}_forecast_processed_dir']

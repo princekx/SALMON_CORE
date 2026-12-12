@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>SALMON Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="vendor/flatpickr.min.css" />
+  <script src="vendor/flatpickr.min.js"></script>
+  <script src="manifest.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex;
+      font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #0f172a;
+      background: #f1f5f9;
+    }
+    #nav {
+      width: 210px;
+      flex: 0 0 210px;
+      background: #0f172a;
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+    }
+    #nav h1 {
+      margin: 0;
+      padding: 16px 16px 12px 16px;
+      font-size: 18px;
+      letter-spacing: 1px;
+      color: #fff;
+    }
+    #nav h1 small {
+      display: block;
+      font-size: 11px;
+      font-weight: 400;
+      letter-spacing: 0;
+      color: #94a3b8;
+    }
+    #nav button {
+      text-align: left;
+      padding: 11px 16px;
+      font: inherit;
+      font-size: 14px;
+      color: inherit;
+      background: none;
+      border: 0;
+      border-left: 3px solid transparent;
+      cursor: pointer;
+    }
+    #nav button:hover { background: #1e293b; }
+    #nav button.active {
+      background: #1e293b;
+      border-left-color: #38bdf8;
+      color: #fff;
+      font-weight: 600;
+    }
+    #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    #bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+      padding: 8px 14px;
+      background: #fff;
+      border-bottom: 1px solid #cbd5e1;
+      min-height: 50px;
+    }
+    #bar label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.2px;
+      color: #475569;
+      margin-right: 5px;
+    }
+    #bar select, #bar input {
+      height: 30px;
+      padding: 2px 8px;
+      font: inherit;
+      font-size: 13px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #fff;
+    }
+    #bar input { width: 110px; }
+    #bar .grp { display: inline-flex; align-items: center; gap: 4px; }
+    #bar button {
+      height: 30px;
+      min-width: 30px;
+      font: inherit;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #f8fafc;
+      cursor: pointer;
+    }
+    #bar button:hover:not(:disabled) { background: #e2e8f0; }
+    #bar button:disabled { opacity: 0.4; cursor: default; }
+    #bar button.on { background: #38bdf8; border-color: #0ea5e9; color: #fff; }
+    #info { margin-left: auto; font-size: 12px; color: #64748b; }
+    #frame { flex: 1; width: 100%; border: 0; background: #fff; }
+    #empty {
+      display: none;
+      margin: 40px;
+      font-size: 15px;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <div id="nav"></div>
+  <div id="main">
+    <div id="bar"></div>
+    <div id="empty"></div>
+    <iframe id="frame" title="plot"></iframe>
+  </div>
+
+<script>
+  const DASH = window.SALMON_DASH || { products: [] };
+  const DIMS = [
+    ['run', 'run (UTC)'], ['level', 'level (hPa)'], ['layer', 'layer'], ['thr', 'threshold']
+  ];
+  const el = id => document.getElementById(id);
+  const S = { product: null, model: null, picker: null, sel: {}, timer: null, lead: null };
+
+  const modelLabel = m => ({ mogreps: 'MOGREPS', ifs: 'ECMWF IFS', aifs: 'AIFS', glosea: 'GLOSEA', gpm: 'GPM IMERG' })[m] || m.toUpperCase();
+  const iso = d => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  const raw = d => d.replaceAll('-', '');
+
+  function select(id, values, selected, fmt = String) {
+    return `<select id="${id}">` + values.map(v =>
+      `<option value="${v}"${String(v) === String(selected) ? ' selected' : ''}>${fmt(v)}</option>`).join('') + '</select>';
+  }
+
+  function stopPlay() {
+    if (S.timer) { clearInterval(S.timer); S.timer = null; }
+    const b = el('play');
+    if (b) { b.classList.remove('on'); b.textContent = '▶ play'; }
+  }
+
+  function renderNav() {
+    el('nav').innerHTML = '<h1>SALMON<small>S3 forecast monitoring</small></h1>' +
+      DASH.products.map(p => `<button data-id="${p.id}" class="${S.product?.id === p.id ? 'active' : ''}">${p.title}</button>`).join('');
+    el('nav').querySelectorAll('button').forEach(b => b.onclick = () => selectProduct(b.dataset.id));
+  }
+
+  function showMessage(msg) {
+    el('empty').style.display = msg ? 'block' : 'none';
+    el('empty').textContent = msg || '';
+    el('frame').style.display = msg ? 'none' : '';
+  }
+
+  function selectProduct(id) {
+    stopPlay();
+    S.product = DASH.products.find(p => p.id === id) || DASH.products[0];
+    if (!S.product) { showMessage('No data found. Run scripts/build_dashboard.py.'); return; }
+    history.replaceState(null, '', '#' + S.product.id);
+    renderNav();
+    S.picker = null;
+    el('bar').innerHTML = '';
+    if (S.product.kind === 'page') {
+      showMessage('');
+      el('frame').src = S.product.src;
+      return;
+    }
+    const models = Object.keys(S.product.models);
+    S.model = models[0];
+    S.sel = {};
+    S.lead = null;
+    buildBar(models);
+  }
+
+  function buildBar(models) {
+    el('bar').innerHTML =
+      `<span class="grp"><label>model</label>${select('model', models, S.model, modelLabel)}</span>` +
+      `<span class="grp"><label>date</label><button id="dprev" title="Previous date">◀</button>` +
+      `<input id="date" type="text" /><button id="dnext" title="Next date">▶</button></span>` +
+      `<span id="dims"></span><span id="leadgrp" class="grp"></span><span id="info"></span>`;
+    el('model').onchange = () => { S.model = el('model').value; S.sel = {}; refreshDates(); };
+    el('dprev').onclick = () => stepDate(-1);
+    el('dnext').onclick = () => stepDate(1);
+    S.picker = flatpickr(el('date'), { dateFormat: 'Y-m-d', onChange: () => { stopPlay(); refreshDims(); } });
+    refreshDates();
+  }
+
+  function datesAvailable() {
+    return Object.keys(S.product.models[S.model]).sort().map(iso);
+  }
+
+  function refreshDates() {
+    stopPlay();
+    const dates = datesAvailable();
+    S.picker.set('enable', dates);
+    const cur = S.picker.selectedDates.length ? el('date').value : '';
+    S.picker.setDate(dates.includes(cur) ? cur : dates[dates.length - 1], false);
+    refreshDims();
+  }
+
+  function stepDate(delta) {
+    const dates = datesAvailable();
+    const i = dates.indexOf(el('date').value);
+    const n = Math.max(0, Math.min(dates.length - 1, (i < 0 ? dates.length - 1 : i) + delta));
+    S.picker.setDate(dates[n], false);
+    refreshDims();
+  }
+
+  function frames() {
+    return S.product.models[S.model][raw(el('date').value)] || [];
+  }
+
+  function refreshDims() {
+    const all = frames();
+    let html = '';
+    DIMS.forEach(([key, label]) => {
+      const vals = [...new Set(all.map(f => f[key]).filter(v => v !== null && v !== undefined))]
+        .sort((a, b) => (isNaN(a) || isNaN(b)) ? String(a).localeCompare(String(b)) : a - b);
+      if (vals.length > 1) {
+        if (!vals.map(String).includes(String(S.sel[key]))) S.sel[key] = vals[0];
+        html += `<span class="grp"><label>${label}</label>${select('dim_' + key, vals, S.sel[key])}</span>`;
+      } else {
+        delete S.sel[key];
+      }
+    });
+    el('dims').innerHTML = html;
+    DIMS.forEach(([key]) => {
+      const s = el('dim_' + key);
+      if (s) s.onchange = () => { S.sel[key] = s.value; refreshLeads(); };
+    });
+    refreshLeads();
+  }
+
+  function matching() {
+    return frames().filter(f => Object.keys(S.sel).every(k => String(f[k]) === String(S.sel[k])));
+  }
+
+  function refreshLeads() {
+    const ls = [...new Set(matching().map(f => f.lead).filter(v => v !== null && v !== undefined))].sort((a, b) => a - b);
+    const grp = el('leadgrp');
+    if (ls.length < 1) {
+      grp.innerHTML = '';
+      S.lead = null;
+    } else {
+      if (!ls.includes(S.lead)) S.lead = ls.includes(0) ? 0 : ls[0];
+      grp.innerHTML = `<label>lead</label><button id="lprev" title="Previous (left arrow)">◀</button>` +
+        select('lead', ls, S.lead, v => `T${v >= 0 ? '+' : ''}${v}h`) +
+        `<button id="lnext" title="Next (right arrow)">▶</button><button id="play">▶ play</button>`;
+      el('lead').onchange = () => { S.lead = Number(el('lead').value); showFrame(); };
+      el('lprev').onclick = () => { stopPlay(); stepLead(-1); };
+      el('lnext').onclick = () => { stopPlay(); stepLead(1); };
+      el('play').onclick = togglePlay;
+    }
+    showFrame();
+  }
+
+  function stepLead(delta, wrap) {
+    const sel = el('lead');
+    if (!sel) return;
+    let i = sel.selectedIndex + delta;
+    if (wrap) i = (i + sel.options.length) % sel.options.length;
+    sel.selectedIndex = Math.max(0, Math.min(sel.options.length - 1, i));
+    S.lead = Number(sel.value);
+    showFrame();
+  }
+
+  function togglePlay() {
+    if (S.timer) { stopPlay(); return; }
+    el('play').classList.add('on');
+    el('play').textContent = '■ stop';
+    S.timer = setInterval(() => stepLead(1, true), 1500);
+  }
+
+  function showFrame() {
+    const m = matching();
+    const f = S.lead === null ? m[0] : m.find(x => x.lead === S.lead);
+    if (!f) { showMessage('No plot for this selection.'); return; }
+    showMessage('');
+    if (!el('frame').src.endsWith(f.file)) el('frame').src = f.file;
+    el('info').textContent = f.file.split('/').pop();
+    const ls = el('lead');
+    if (ls) {
+      el('lprev').disabled = ls.selectedIndex <= 0;
+      el('lnext').disabled = ls.selectedIndex >= ls.options.length - 1;
+    }
+  }
+
+  document.addEventListener('keydown', ev => {
+    if (!S.product || S.product.kind === 'page' || ['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    if (ev.key === 'ArrowLeft') { stopPlay(); stepLead(-1); }
+    if (ev.key === 'ArrowRight') { stopPlay(); stepLead(1); }
+  });
+
+  selectProduct(location.hash.slice(1));
+</script>
+</body>
+</html>

@@ -138,6 +138,45 @@ class TestDailyPrecipitation:
         assert period["valid_to_utc"] == "2026-11-09T00:00:00Z"
         assert period["lead_hours"] == 24
 
+    def test_gpm_dashboard_json_exports_daily_mean_grid(self, tmp_path):
+        import datetime
+        import json
+        import iris.coords
+        import iris.cube
+        from salmon.core.context import Context
+        from salmon.modules.coldsurge.gpm_tasks import DisplayGPMColdSurgeMaps
+        from salmon.utils.precipitation import normalise_daily_observation
+
+        date = datetime.datetime(2026, 12, 8)
+        time = iris.coords.DimCoord(
+            [12], standard_name="time",
+            units="hours since 2026-12-08 00:00:00",
+            bounds=[[0, 24 - 1 / 3600]],
+        )
+        latitude = iris.coords.DimCoord([-5, 5], standard_name="latitude", units="degrees")
+        longitude = iris.coords.DimCoord([100, 110], standard_name="longitude", units="degrees")
+        source = iris.cube.Cube(
+            np.ma.array([[[1., 2.], [3., 4.]]], mask=[[[False, True], [False, False]]]),
+            units="mm day-1",
+            dim_coords_and_dims=[(time, 0), (latitude, 1), (longitude, 2)],
+        )
+        cube = normalise_daily_observation(source, date)
+        task = DisplayGPMColdSurgeMaps(Context(date, "Cold Surge Forecast"), {})
+        task.config_values = {"gpm_cs_plot_ens": str(tmp_path)}
+
+        task.export_gpm_ensemble_mean_json(cube, date)
+
+        output = json.loads(
+            (tmp_path / "json_ensmean" / "20261208" /
+             "Cold_surge_GPM_EnsMean_20261208.json").read_text()
+        )
+        assert output["model"] == "gpm"
+        assert output["forecast_start"] == "20261208"
+        assert output["products"][0]["lead_hours"] == 24
+        assert output["products"][0]["valid_to"] == "20261209"
+        assert output["products"][0]["grid_shape"] == [2, 2]
+        assert output["products"][0]["precip_mean_flat"] == [1., None, 3., 4.]
+
     @pytest.mark.parametrize("boundary_dtype", [np.int64, np.float64])
     def test_daily_wind_classic_netcdf_roundtrip(self, tmp_path, boundary_dtype):
         import datetime

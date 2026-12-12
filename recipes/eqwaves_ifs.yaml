@@ -1,0 +1,24 @@
+name: "EqWaves IFS Forecast"
+description: "Runs Equatorial Wave analysis using 332 six-hourly IFS T+0 analysis-like samples and IFS ensemble forecasts from scripts/retrieve_ecmwf_open.py."
+
+defaults:
+  model: ifs
+
+tasks:
+  - name: "Retrieve IFS Analysis History"
+    module: salmon.modules.eqwaves.tasks
+    class: RetrieveIFSAnalysisData
+    config:
+      parallel: True
+      max_workers: 1
+
+  - name: "Compute Wave Indices"
+    module: salmon.modules.eqwaves.tasks
+    class: ComputeEqWavesIndices
+    config:
+      parallel: True
+      max_workers: 4
+
+  - name: "Generate Wave Plots"
+    module: salmon.modules.eqwaves.tasks
+    class: DisplayEqWavesMaps

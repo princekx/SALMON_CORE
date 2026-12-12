@@ -1,8 +1,9 @@
 name: "MJO MOGREPS Forecast"
-description: "Runs MJO analysis and MOGREPS forecast."
+description: "Runs MJOcast-method RMMs from MJO analysis and MOGREPS forecasts."
 
 defaults:
   model: mogreps
+  mjo_method: mjocast
 
 tasks:
   - name: "Retrieve Analysis Data"

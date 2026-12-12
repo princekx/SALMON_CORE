@@ -1,0 +1,27 @@
+name: "MJO IFS Forecast"
+description: "Computes MJOcast-method RMMs using 201 days of IFS T+0 analysis-like fields and IFS ensemble forecasts."
+
+defaults:
+  model: ifs
+  mjo_method: mjocast
+
+tasks:
+  - name: "Retrieve IFS Analysis History"
+    module: salmon.modules.mjo.tasks
+    class: RetrieveIFSAnalysisData
+    config:
+      num_prev_days: 201
+      parallel: True
+      max_workers: 1
+
+  - name: "Compute MJO Indices"
+    module: salmon.modules.mjo.tasks
+    class: ComputeMJOIndices
+    config:
+      parallel: True
+      cycle: "00"
+      max_workers: 4
+
+  - name: "Generate MJO Plot"
+    module: salmon.modules.mjo.tasks
+    class: DisplayMJOIndices

@@ -38,3 +38,6 @@ htmlcov/
 # Notebooks
 notebooks/
 logs/
+
+# Generated standalone dashboard
+/dashboard_build

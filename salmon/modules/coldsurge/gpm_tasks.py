@@ -14,7 +14,7 @@ from bokeh.palettes import GnBu9, RdPu9, TolRainbow12
 from salmon.core.task import Task
 from salmon.utils.moose import MooseClient
 from salmon.utils.config import load_global_config
-from salmon.utils.precipitation import normalise_daily_observation, product_period
+from salmon.utils.precipitation import json_grid, normalise_daily_observation, product_period
 from salmon.utils.bokeh_utils import Vector
 import sys
 import warnings
@@ -204,6 +204,36 @@ class DisplayGPMColdSurgeMaps(Task):
         with open(json_file, "w", encoding="utf-8") as f:
             json.dump(existing_dates, f, indent=2)
 
+    def export_gpm_ensemble_mean_json(self, cube, date):
+        """Export the daily GPM observation in the cold-surge dashboard schema."""
+        date_label = date.strftime("%Y%m%d")
+        out_dir = os.path.join(self.config_values["gpm_cs_plot_ens"], "json_ensmean", date_label)
+        os.makedirs(out_dir, exist_ok=True)
+
+        latitude = cube.coord("latitude").points
+        longitude = cube.coord("longitude").points
+        precip_grid = np.ma.asarray(cube.data, dtype=float).reshape(
+            (len(latitude), len(longitude))
+        )
+        payload = {
+            "model": "gpm",
+            "forecast_start": date_label,
+            "variable": "precipitation_amount",
+            "precipitation_units": "mm/day",
+            "daily_window": "00-00 UTC",
+            "longitude": [float(x) for x in longitude],
+            "latitude": [float(y) for y in latitude],
+            "products": [{
+                **product_period(cube, 0, date),
+                "grid_shape": [int(precip_grid.shape[0]), int(precip_grid.shape[1])],
+                "precip_mean_flat": json_grid(precip_grid, 3),
+            }],
+        }
+        out_json = os.path.join(out_dir, f"Cold_surge_GPM_EnsMean_{date_label}.json")
+        with open(out_json, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        logger.info("Exported GPM ensemble-mean JSON: %s", out_json)
+
     def _add_map_outline(self, plot):
         """Overlay coast/country outline from GeoJSON, if present."""
         outline = self.config_values["map_outline_json_file"]
@@ -331,10 +361,16 @@ class DisplayGPMColdSurgeMaps(Task):
             os.makedirs(html_dir, exist_ok=True)
             
             out_html = os.path.join(html_dir, f"Cold_surge_GPM_DailyMean_{date_label}.html")
+            out_json = os.path.join(
+                self.config_values["gpm_cs_plot_ens"],
+                "json_ensmean",
+                date_label,
+                f"Cold_surge_GPM_EnsMean_{date_label}.json",
+            )
+            rebuild = self.config.get("rebuild", self.context.get_config("rebuild", False))
             
-            # Skip if plot already exists
-            if os.path.exists(out_html) and not self.config.get("rebuild", self.context.get_config("rebuild", False)):
-                logger.debug("Plot already exists for %s. Skipping.", date_label)
+            if os.path.exists(out_html) and os.path.exists(out_json) and not rebuild:
+                logger.debug("GPM plot and dashboard data already exist for %s. Skipping.", date_label)
                 continue
             
             try:
@@ -345,6 +381,12 @@ class DisplayGPMColdSurgeMaps(Task):
                 cube = normalise_daily_observation(cube, file_date)
                 
                 logger.debug("Loaded GPM daily mean cube for %s: shape=%s", date_label, cube.shape)
+                if rebuild or not os.path.exists(out_json):
+                    self.export_gpm_ensemble_mean_json(cube, file_date)
+
+                if os.path.exists(out_html) and not rebuild:
+                    logger.debug("Plot already exists for %s. Skipping plot generation.", date_label)
+                    continue
                 
                 # Generate daily mean precip maps
                 lons = cube.coord("longitude").points

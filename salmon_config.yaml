@@ -1,3 +1,6 @@
+mjo:
+  reference_dir: $DATADIR/SALMON/mjo_reference/mjocast
+
 analysis:
   raw: $SCRATCH/SALMON/raw_data/analysis/analysis_bucket
   moose: moose:/opfc/atm/global/prods/
@@ -31,6 +34,9 @@ gpm:
 
 ifs:
   raw: /data/scratch/ppdev/ecmwf-ens-realtime
+  bucket: $SCRATCH/SALMON/raw_data/ifs/ifs_bucket  # ECMWF Open Data GRIB2 (scripts/retrieve_ecmwf_open.py)
+  analysis_raw: $SCRATCH/SALMON/raw_data/ifs/analysis
+  analysis_processed: $SCRATCH/SALMON/processed_SEA_data/ifs/analysis
   temp: $SCRATCH/SALMON/temp
   processed: $SCRATCH/SALMON/processed_SEA_data/ifs
   archive: $DATADIR/SALMON/processed_SEA_data/ifs

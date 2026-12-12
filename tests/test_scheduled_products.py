@@ -17,7 +17,7 @@ def test_mjo_plot_updates_persistent_index_only_after_save(tmp_path):
 
     archive = tmp_path / "archive"
     plots = tmp_path / "plots"
-    rmm_dir = archive / "mjo" / "rmms" / "20261201"
+    rmm_dir = archive / "mjo" / "mjocast" / "rmms" / "20261201"
     rmm_dir.mkdir(parents=True)
     for member in range(18):
         pd.DataFrame({
@@ -48,14 +48,14 @@ def test_mjo_plot_updates_persistent_index_only_after_save(tmp_path):
 def test_mjo_parallel_member_failure_propagates(tmp_path):
     from salmon.modules.mjo.tasks import ComputeMJOIndices
 
-    with patch("salmon.modules.mjo.tasks.load_obs_grid"):
+    with patch("salmon.modules.mjo.native.load_obs_grid"):
         task = ComputeMJOIndices(Context(DATE, "MJO"), {"parallel": True})
     config = {"mogreps": {"processed": str(tmp_path), "archive": str(tmp_path)}}
     with (
         patch("salmon.modules.mjo.tasks.load_global_config", return_value=config),
+        patch("salmon.modules.mjo.tasks.Reference.load"),
         patch.object(task, "_load_analysis_cubes", return_value={}),
-        patch("salmon.modules.mjo.tasks.concurrent.futures.wait"),
-        patch("salmon.modules.mjo.tasks.concurrent.futures.ProcessPoolExecutor") as pool,
+        patch("salmon.modules.mjo.native.concurrent.futures.ProcessPoolExecutor") as pool,
     ):
         pool.return_value.__enter__.return_value.submit.return_value.result.side_effect = (
             RuntimeError("member failed")

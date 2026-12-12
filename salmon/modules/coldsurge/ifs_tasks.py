@@ -49,6 +49,18 @@ DISPLAY_LON_BOUNDS = (90, 135)
 # IFS ENS: 51 members (000–050); control member is 000.
 IFS_N_MEMBERS = 51
 
+
+def _tag_ensemble_member(cube, field, filename):
+    """iris ignores the GRIB1 perturbation number and the messages are unordered,
+    so label each field with its member to stop iris mixing members across time."""
+    number = getattr(field, "number", None)
+    if number is None or cube.coords("realization"):
+        return
+    cube.add_aux_coord(iris.coords.DimCoord(
+        np.int32(number), standard_name="realization", units="1",
+    ))
+
+
 VAR_SPECS = {
     "precip": {"iris_var": "UNKNOWN LOCAL PARAM 228.128"},
     "u850": {"iris_var": "x_wind", "pressure": 850},
@@ -338,9 +350,9 @@ class ComputeIFSColdSurgeIndices(Task):
             if src is None:
                 return None
             try:
-                loaded = iris.load(src, spec["iris_var"])
+                loaded = iris.load(src, spec["iris_var"], callback=_tag_ensemble_member)
             except Exception:
-                loaded = iris.load(src, "precipitation_amount")
+                loaded = iris.load(src, "precipitation_amount", callback=_tag_ensemble_member)
             if not loaded:
                 loaded = iris.load(src, iris.Constraint(cube_func=lambda cube: cube.name() in (
                     "precipitation_amount", "lwe_thickness_of_precipitation_amount", "total_precipitation",
@@ -358,13 +370,13 @@ class ComputeIFSColdSurgeIndices(Task):
 
         if varname == "u850":
             src = stream_files.get("u")
-            loaded = iris.load(src, spec["iris_var"])
+            loaded = iris.load(src, spec["iris_var"], callback=_tag_ensemble_member)
             loaded = loaded.extract(iris.Constraint(pressure=spec.get("pressure")))
             return self._as_cube(loaded, varname, src)
         
         elif varname == "v850":
             src = stream_files.get("v")
-            loaded = iris.load(src, spec["iris_var"])
+            loaded = iris.load(src, spec["iris_var"], callback=_tag_ensemble_member)
             loaded = loaded.extract(iris.Constraint(pressure=spec.get("pressure")))
             return self._as_cube(loaded, varname, src)
         else:
@@ -947,6 +959,8 @@ class DisplayIFSColdSurgeMaps(Task):
           "variable": "precipitation_amount",
           "longitude": [...],
           "latitude": [...],
+          "wind_longitude": [...],
+          "wind_latitude": [...],
           "products": [
             {
               "lead_hours": 0,
@@ -971,6 +985,8 @@ class DisplayIFSColdSurgeMaps(Task):
 
         lons = precip_mean[0].coord("longitude").points
         lats = precip_mean[0].coord("latitude").points
+        wind_lons = u850_mean[0].coord("longitude").points
+        wind_lats = u850_mean[0].coord("latitude").points
         ntimes = len(precip_mean.coord("forecast_period").points)
 
         out_dir = os.path.join(
@@ -986,6 +1002,8 @@ class DisplayIFSColdSurgeMaps(Task):
             "daily_window": "00-00 UTC",
             "longitude": [float(x) for x in lons],
             "latitude": [float(y) for y in lats],
+            "wind_longitude": [float(x) for x in wind_lons],
+            "wind_latitude": [float(y) for y in wind_lats],
             "products": [],
         }
 
