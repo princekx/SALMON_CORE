@@ -107,14 +107,20 @@ class RetrieveIFSColdSurgeData(Task):
         }
         logger.debug("IFS config values: %s", self.config_values)
 
-    def _find_stream_file(self, raw_root, date_str, suffix):
-        """Locate a stream file like YYYYMMDDT1200Z-<suffix>.grib/.grb2."""
+    def _find_stream_file(self, raw_root, date_str, suffix, cycle_hour=12):
+        """Locate a stream file like YYYYMMDDT{cycle_hour}00Z-<suffix>.grib/.grb2.
+        
+        Parameters
+        ----------
+        cycle_hour : int
+            Forecast cycle hour (0 or 12). Default 12.
+        """
         search_dirs = [raw_root]
         for search_dir in search_dirs:
             if not os.path.isdir(search_dir):
                 continue
             for ext in (".grib", ".grb2"):
-                candidate = os.path.join(search_dir, f"{date_str}T1200Z-{suffix}{ext}")
+                candidate = os.path.join(search_dir, f"{date_str}T{cycle_hour:02d}00Z-{suffix}{ext}")
                 if os.path.exists(candidate) and os.path.getsize(candidate) > 0:
                     return candidate
         return None
@@ -124,10 +130,16 @@ class RetrieveIFSColdSurgeData(Task):
         Create symlinks from the raw IFS source tree into the SALMON processed
         directory tree so that ``ComputeIFSColdSurgeIndices`` can load them.
 
-        Stages three ECMWF ENS stream files as synthetic member directory 000:
-        - YYYYMMDDT1200Z-tp.grib
-        - YYYYMMDDT1200Z-u.grib
-        - YYYYMMDDT1200Z-v.grib
+        Stages three ECMWF ENS stream files as synthetic member directory 000.
+        
+        Strategy:
+        - Try to load previous-day 00Z data (which provides T+24-T+48 coverage)
+        - If not available, fall back to current-day 12Z data (starting at T+48)
+        
+        Files staged:
+        - YYYYMMDDT1200Z-tp.grib (or YYYYMMDDT0000Z from previous day)
+        - YYYYMMDDT1200Z-u.grib (or YYYYMMDDT0000Z from previous day)
+        - YYYYMMDDT1200Z-v.grib (or YYYYMMDDT0000Z from previous day)
 
         Returns
         -------
@@ -155,30 +167,41 @@ class RetrieveIFSColdSurgeData(Task):
         )
         os.makedirs(dest_dir, exist_ok=True)
 
+        # Try to get T+24 data: previous-day 00Z provides T+24-T+48 (covers calendar UTC day)
+        # Fall back to current-day 12Z if previous-day 00Z unavailable
+        previous_date = (date - datetime.timedelta(days=1)).strftime("%Y%m%d")
+        source_cycles = [(previous_date, 0, "previous-day 00Z (for T+24)"), (date_str, 12, "current-day 12Z")]
+        
         chosen = []
-        for suffix, dest_stem in file_specs:
-            src = self._find_stream_file(raw_root, date_str, suffix)
-            if src is None:
-                logger.warning(
-                    "IFS stream file not found: %sT1200Z-%s.grib",
-                    date_str,
-                    suffix,
-                )
-                continue
-
-            chosen.append(os.path.basename(src))
-
-            ext = os.path.splitext(src)[1]
-            dest = os.path.join(dest_dir, f"{dest_stem}{ext}")
-            try:
-                if os.path.islink(dest) or os.path.exists(dest):
-                    os.remove(dest)
-                os.symlink(src, dest)
-                logger.debug("Linked %s -> %s", src, dest)
-                linked += 1
-            except Exception as exc:
-                logger.error("Failed to link %s: %s", src, exc)
-                errors += 1
+        for source_date_str, cycle_hour, description in source_cycles:
+            cycle_chosen = []
+            for suffix, dest_stem in file_specs:
+                src = self._find_stream_file(raw_root, source_date_str, suffix, cycle_hour=cycle_hour)
+                if src is None:
+                    logger.debug(
+                        "IFS stream file not found: %sT%02d00Z-%s.grib (tried %s)",
+                        source_date_str, cycle_hour, suffix, description,
+                    )
+                    break  # Try next cycle if any file is missing
+                cycle_chosen.append((suffix, dest_stem, src))
+            
+            # If we found all files for this cycle, use them and stop trying other cycles
+            if len(cycle_chosen) == len(file_specs):
+                logger.info("IFS using %s data for 2026-12-11 cold surge", description)
+                for suffix, dest_stem, src in cycle_chosen:
+                    chosen.append(os.path.basename(src))
+                    ext = os.path.splitext(src)[1]
+                    dest = os.path.join(dest_dir, f"{dest_stem}{ext}")
+                    try:
+                        if os.path.islink(dest) or os.path.exists(dest):
+                            os.remove(dest)
+                        os.symlink(src, dest)
+                        logger.debug("Linked %s -> %s", src, dest)
+                        linked += 1
+                    except Exception as exc:
+                        logger.error("Failed to link %s: %s", src, exc)
+                        errors += 1
+                break  # Use this cycle; don't try others
 
         if chosen:
             logger.info(
@@ -388,11 +411,9 @@ class ComputeIFSColdSurgeIndices(Task):
     def _aggregate_to_daily(self, cube, varname):
         """Produce complete UTC days; staged IFS tp is cumulative in metres.
         
-        Note: IFS currently produces forecasts starting at T+48 (like forecast_day_ends).
-        To generate T+24 like MOGREPS does, we would need to load the previous day's
-        12Z IFS run and extract the overlap window (T+36-T+60 of previous run =
-        T+12-T+36 absolute = covers 2026-12-11 00-12h UTC if previous run was 2026-12-10 12Z).
-        This requires implementing a `previous_cycle_day` mode for IFS similar to MOGREPS.
+        Handles both 00Z and 12Z initialization:
+        - 00Z init (previous-day): T+24 to T+48 covers calendar UTC day, labeled as T+24, T+48, ...
+        - 12Z init (current-day): T+48 to T+72 covers calendar UTC day, labeled as T+48, T+72, ...
         """
         if not cube.coords("forecast_reference_time"):
             time = cube.coord("time")
@@ -403,8 +424,27 @@ class ComputeIFSColdSurgeIndices(Task):
             cube.add_aux_coord(iris.coords.AuxCoord(
                 float(references[0]), standard_name="forecast_reference_time", units=UTC_HOURS,
             ))
-        # Use the standard forecast day boundaries starting at T+48
-        ends = forecast_day_ends(self.context.date)
+        
+        # Determine forecast initialization hour to adjust day boundaries
+        init_ref = cube.coord("forecast_reference_time").points[0]
+        init_hour = init_ref % 24  # 0 for 00Z, 12 for 12Z
+        
+        # For 00Z init (previous-day data), first boundary is at T+24 (midnight same day)
+        # For 12Z init (current-day data), first boundary is at T+48 (midnight next-next day)
+        # forecast_day_ends() returns [48, 72, 96, ...] from recipe midnight
+        # For 00Z data to work with this convention, we need to generate [24, 48, 72, ...]
+        
+        if init_hour == 0:
+            # Previous-day 00Z: generate boundaries at T+24, T+48, T+72, etc.
+            midnight_recipe = datetime.datetime(self.context.date.year, self.context.date.month, self.context.date.day, 0, 0, 0)
+            midnight_recipe_ref = UTC_HOURS.date2num(midnight_recipe)
+            ends = midnight_recipe_ref + np.arange(24, 7 * 24 + 1, 24)
+            logger.info("IFS 00Z init: using daily boundaries starting at T+24")
+        else:
+            # Current-day 12Z: use standard boundaries starting at T+48
+            ends = forecast_day_ends(self.context.date)
+            logger.info("IFS 12Z init: using daily boundaries starting at T+48")
+        
         if varname == "precip":
             return daily_precipitation(
                 cube, self.config.get("precipitation_input_kind", "cumulative"), ends,
