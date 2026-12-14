@@ -386,7 +386,14 @@ class ComputeIFSColdSurgeIndices(Task):
             return None
 
     def _aggregate_to_daily(self, cube, varname):
-        """Produce complete UTC days; staged IFS tp is cumulative in metres."""
+        """Produce complete UTC days; staged IFS tp is cumulative in metres.
+        
+        Note: IFS currently produces forecasts starting at T+48 (like forecast_day_ends).
+        To generate T+24 like MOGREPS does, we would need to load the previous day's
+        12Z IFS run and extract the overlap window (T+36-T+60 of previous run =
+        T+12-T+36 absolute = covers 2026-12-11 00-12h UTC if previous run was 2026-12-10 12Z).
+        This requires implementing a `previous_cycle_day` mode for IFS similar to MOGREPS.
+        """
         if not cube.coords("forecast_reference_time"):
             time = cube.coord("time")
             period = cube.coord("forecast_period")
@@ -396,6 +403,7 @@ class ComputeIFSColdSurgeIndices(Task):
             cube.add_aux_coord(iris.coords.AuxCoord(
                 float(references[0]), standard_name="forecast_reference_time", units=UTC_HOURS,
             ))
+        # Use the standard forecast day boundaries starting at T+48
         ends = forecast_day_ends(self.context.date)
         if varname == "precip":
             return daily_precipitation(
